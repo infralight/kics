@@ -12,9 +12,17 @@
 //	 "output-path":"/work","output-name":"results","report-formats":["json"],"type":["Terraform"]}
 //
 // path and output-path are required; other fields left out take the `kics scan` defaults, and queries-path
-// defaults to the stock queries. reply: {"durationSec":..,"error":""}; the report is written to
-// <output-path>/<output-name>.json as by the CLI.
+// defaults to the stock queries. The report is written to <output-path>/<output-name>.json as by the CLI
+// (the JSON report is always written). reply:
+//
+//	{"durationSec":..,"error":"","exitCode":50,"queriesFailed":0}
+//
+// exitCode is what `kics scan` would exit with: 0, 20-60 by the highest severity found, 126 when the scan
+// failed (error is then set). queriesFailed counts the queries that failed or timed out.
 // GET /healthz -> 200 once warm; GET /stats -> heap and cache counters.
+//
+// A scan runs in this process: a panic in one of its goroutines, or the process running out of memory,
+// ends every scan in flight. The caller has to be able to start kics-serve again and run those jobs again.
 package main
 
 import (
@@ -28,10 +36,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 
+	consoleHelpers "github.com/Checkmarx/kics/v2/internal/console/helpers"
+	"github.com/Checkmarx/kics/v2/internal/constants"
 	"github.com/Checkmarx/kics/v2/pkg/engine"
 	"github.com/Checkmarx/kics/v2/pkg/engine/source"
+	"github.com/Checkmarx/kics/v2/pkg/model"
 	consolePrinter "github.com/Checkmarx/kics/v2/pkg/printer"
 	"github.com/Checkmarx/kics/v2/pkg/progress"
 	"github.com/Checkmarx/kics/v2/pkg/scan"
@@ -81,14 +94,95 @@ func (j *job) prepare(stock string) error {
 	if len(j.Type) == 0 {
 		j.Type = []string{""} // all platforms; the analyzer reads the first element
 	}
+	if !slices.ContainsFunc(j.ReportFormats, func(f string) bool { return strings.EqualFold(f, "json") }) {
+		j.ReportFormats = append(j.ReportFormats, "json") // the reply is filled from the JSON report
+	}
 	return nil
+}
+
+// result is the reply to a job.
+type result struct {
+	DurationSec float64 `json:"durationSec"`
+	Error       string  `json:"error"`
+	// ExitCode is what `kics scan` would exit with: 0, 20-60 by the highest severity found,
+	// 126 when the scan failed.
+	ExitCode int `json:"exitCode"`
+	// QueriesFailed counts the queries that failed or timed out; the CLI only writes it to the report.
+	QueriesFailed int `json:"queriesFailed"`
+}
+
+// fromReport fills the exit code and the failed queries from the JSON report of a finished scan:
+// pkg/scan does not return its summary.
+func (r *result) fromReport(j job) error {
+	raw, err := os.ReadFile(filepath.Join(j.OutputPath, j.OutputName+".json"))
+	if err != nil {
+		return err
+	}
+	var report struct {
+		model.Counters
+		model.SeveritySummary
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return err
+	}
+	r.ExitCode = consoleHelpers.ResultsExitCode(&model.Summary{SeveritySummary: report.SeveritySummary})
+	r.QueriesFailed = report.FailedToExecuteQueries
+	return nil
+}
+
+// scanJob runs a prepared job and reports it the way `kics scan` does through its exit code.
+func scanJob(ctx context.Context, j job) result {
+	var r result
+	t := time.Now()
+	err := run(ctx, j)
+	if err == nil {
+		err = r.fromReport(j)
+	}
+	if err != nil {
+		r.Error, r.ExitCode = err.Error(), constants.EngineErrorCode
+	}
+	r.DurationSec = time.Since(t).Seconds()
+	return r
+}
+
+// reportResultsWithoutExit sets the two `kics scan` exit options a server needs. With ignore-on-exit
+// "results" a scan with findings returns; without it pkg/scan ends the process with the results code.
+// With the default fail-on, ResultsExitCode still gives that code for the reply.
+func reportResultsWithoutExit() error {
+	if err := consoleHelpers.InitShouldIgnoreArg("results"); err != nil {
+		return err
+	}
+	return consoleHelpers.InitShouldFailArg(nil)
+}
+
+// scanHandler runs one job per request, at most cap(sem) of them at a time.
+func scanHandler(sem chan struct{}, stock string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var j job
+		if err := json.NewDecoder(r.Body).Decode(&j); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := j.prepare(stock); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-r.Context().Done():
+			return // the caller has gone while the job waited for a slot
+		}
+		_ = json.NewEncoder(w).Encode(scanJob(r.Context(), j))
+	}
 }
 
 func main() {
 	socket := flag.String("socket", "/tmp/kics.sock", "unix socket to listen on")
 	stock := flag.String("queries-path", "./assets/queries/terraform", "stock queries compiled at start")
 	maxConc := flag.Int("max-concurrent", 8, "scans running at once")
-	customCache := flag.Int("custom-query-cache", engine.DefaultCustomQueryCacheSize, "compiled custom queries kept")
+	customCache := flag.Int("custom-query-cache", engine.DefaultCustomQueryCacheSize,
+		"compiled custom queries kept; each takes about 1-2 MB of memory")
 	logLevel := flag.String("log-level", "error", "zerolog level; debug prints per-query durations")
 	sharedCompiler := flag.Bool("shared-compiler", true, "compile stock queries once at start; false = compile per scan like the CLI")
 	flag.Parse()
@@ -98,6 +192,7 @@ func main() {
 	lvl, err := zerolog.ParseLevel(*logLevel)
 	fatal(err)
 	zerolog.SetGlobalLevel(lvl)
+	fatal(reportResultsWithoutExit())
 
 	t := time.Now()
 	src := source.NewFilesystemSource([]string{*stock}, []string{"terraform"}, []string{""}, source.LibrariesDefaultBasePath, false)
@@ -120,30 +215,12 @@ func main() {
 	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		s, c := engine.CacheStats()
+		st := engine.CacheStats()
 		_ = json.NewEncoder(w).Encode(map[string]any{"heapInuseMB": ms.HeapInuse >> 20, "sysMB": ms.Sys >> 20,
-			"numGC": ms.NumGC, "stockPrepared": s, "customCached": c})
+			"numGC": ms.NumGC, "stockPrepared": st.StockPrepared, "customCached": st.CustomCached,
+			"stockMisses": st.StockMisses})
 	})
-	mux.HandleFunc("POST /scan", func(w http.ResponseWriter, r *http.Request) {
-		var j job
-		if err := json.NewDecoder(r.Body).Decode(&j); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if err := j.prepare(*stock); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		sem <- struct{}{}
-		defer func() { <-sem }()
-		t := time.Now()
-		err := run(r.Context(), j)
-		res := map[string]any{"durationSec": time.Since(t).Seconds(), "error": ""}
-		if err != nil {
-			res["error"] = err.Error()
-		}
-		_ = json.NewEncoder(w).Encode(res)
-	})
+	mux.HandleFunc("POST /scan", scanHandler(sem, *stock))
 
 	_ = os.Remove(*socket)
 	ln, err := net.Listen("unix", *socket)
