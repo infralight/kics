@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Checkmarx/kics/v2/pkg/engine/source"
 	"github.com/Checkmarx/kics/v2/pkg/model"
@@ -24,6 +25,7 @@ import (
 	"github.com/open-policy-agent/opa/rego"
 	"github.com/open-policy-agent/opa/storage"
 	"github.com/open-policy-agent/opa/storage/inmem"
+	"github.com/rs/zerolog/log"
 )
 
 // DefaultCustomQueryCacheSize caps compiled custom queries (~1-2 MB each: they carry their own libraries).
@@ -32,11 +34,16 @@ const DefaultCustomQueryCacheSize = 256
 type sharedQueries struct {
 	compiler *ast.Compiler
 	store    storage.Store
-	pkgOf    map[string]string // query key -> package name in the shared compiler
+	pkgOf    map[string]string // stock query content key -> package name in the shared compiler
+	// what the stock queries were compiled with; a query is served from the compiler only with the same
+	common, platform, data string
 
 	mu       sync.Mutex
 	prepared map[string]*compiled
 	custom   *lru
+
+	stockMisses atomic.Int64
+	missLogged  sync.Once
 }
 
 type compiled struct {
@@ -50,9 +57,10 @@ var (
 	shared   *sharedQueries
 )
 
-func queryKey(common, platform, inputData, content string) string {
+// queryKey identifies a compiled query by everything it was compiled from.
+func queryKey(parts ...string) string {
 	h := sha256.New()
-	for _, p := range []string{common, platform, inputData, content} {
+	for _, p := range parts {
 		fmt.Fprintf(h, "%d:", len(p))
 		h.Write([]byte(p))
 	}
@@ -88,6 +96,10 @@ func WarmShared(queries []model.QueryMetadata, common, platform source.RegoLibra
 		if mergedInputData(q, common, platform) != data {
 			return 0, fmt.Errorf("query %s brings its own input data; not supported by the shared compiler", q.Query)
 		}
+		key := queryKey(q.Content)
+		if _, same := pkgOf[key]; same {
+			continue // the same content as an earlier stock query: one module serves both
+		}
 		// q.Query is the directory name and repeats across clouds, so packages are numbered
 		pkg := fmt.Sprintf("Cx_%d", i)
 		m, perr := ast.ParseModule(pkg, q.Content)
@@ -96,21 +108,17 @@ func WarmShared(queries []model.QueryMetadata, common, platform source.RegoLibra
 		}
 		m.Package.Path = ast.Ref{ast.DefaultRootDocument, ast.StringTerm(pkg)}
 		mods[pkg] = m
-		pkgOf[queryKey(common.LibraryCode, platform.LibraryCode, data, q.Content)] = pkg
+		pkgOf[key] = pkg
 	}
 	c := ast.NewCompiler().WithUnsafeBuiltins(unsafeRegoFunctions)
 	if c.Compile(mods); c.Failed() {
 		return 0, c.Errors
 	}
-	// self-check: every stock query is a distinct module in the compiler
-	n := 0
+	// self-check: every stock query has its module in the compiler
 	for _, pkg := range pkgOf {
-		if _, ok := c.Modules[pkg]; ok {
-			n++
+		if _, ok := c.Modules[pkg]; !ok {
+			return 0, fmt.Errorf("shared compiler self-check: module %s is missing", pkg)
 		}
-	}
-	if n != len(queries) {
-		return n, fmt.Errorf("shared compiler self-check: %d of %d stock queries compiled", n, len(queries))
 	}
 	if customCacheSize <= 0 {
 		customCacheSize = DefaultCustomQueryCacheSize
@@ -119,13 +127,23 @@ func WarmShared(queries []model.QueryMetadata, common, platform source.RegoLibra
 		compiler: c,
 		store:    inmem.NewFromReader(bytes.NewBufferString(data)),
 		pkgOf:    pkgOf,
+		common:   common.LibraryCode,
+		platform: platform.LibraryCode,
+		data:     data,
 		prepared: map[string]*compiled{},
 		custom:   newLRU(customCacheSize),
 	}
 	sharedMu.Lock()
 	shared = s
 	sharedMu.Unlock()
-	return n, nil
+	return len(queries), nil
+}
+
+// DropShared turns the cache off again: LoadQuery compiles per query as before WarmShared.
+func DropShared() {
+	sharedMu.Lock()
+	shared = nil
+	sharedMu.Unlock()
 }
 
 // loadCached returns a cached prepared query, or ok=false when the cache is off (CLI).
@@ -137,7 +155,17 @@ func loadCached(common, platform source.RegoLibraries, inputData string,
 	if s == nil {
 		return nil, false, nil
 	}
-	key := queryKey(common.LibraryCode, platform.LibraryCode, inputData, query.Content)
+	key := queryKey(query.Content)
+	pkg, stock := s.pkgOf[key]
+	if stock && (common.LibraryCode != s.common || platform.LibraryCode != s.platform || inputData != s.data) {
+		// a stock query with other libraries or input data than it was compiled with: compiled and kept
+		// like a custom query. Seen on every scan, it means the cache is not used for stock queries.
+		stock = false
+		s.stockMisses.Add(1)
+		s.missLogged.Do(func() {
+			log.Warn().Msgf("query %s: libraries or input data differ from the shared compiler's, compiling it per scan", query.Query)
+		})
+	}
 	var e *compiled
 	build := func() (rego.PreparedEvalQuery, error) { // custom query: stock compile, kept in the LRU
 		return rego.New(
@@ -149,7 +177,7 @@ func loadCached(common, platform source.RegoLibraries, inputData string,
 			rego.UnsafeBuiltins(unsafeRegoFunctions),
 		).PrepareForEval(context.Background())
 	}
-	if pkg, stock := s.pkgOf[key]; stock {
+	if stock {
 		s.mu.Lock()
 		if e = s.prepared[key]; e == nil {
 			e = &compiled{}
@@ -165,7 +193,7 @@ func loadCached(common, platform source.RegoLibraries, inputData string,
 			).PrepareForEval(context.Background())
 		}
 	} else {
-		e = s.custom.get(key)
+		e = s.custom.get(queryKey(common.LibraryCode, platform.LibraryCode, inputData, query.Content))
 	}
 	// background ctx in build: a cancelled scan must not leave a cached error
 	e.once.Do(func() { e.q, e.err = build() })
@@ -176,18 +204,27 @@ func loadCached(common, platform source.RegoLibraries, inputData string,
 	return &prepared, true, nil
 }
 
-// CacheStats reports cached prepared stock queries and custom queries.
-func CacheStats() (stock, custom int) {
+// Stats are the counters of the compiled-query cache.
+type Stats struct {
+	StockPrepared int // stock queries prepared from the shared compiler
+	CustomCached  int // compiled custom queries kept in the LRU
+	// StockMisses counts loads of a stock query that could not use the shared compiler because the
+	// libraries or input data differ from the warmed ones. It should stay at 0.
+	StockMisses int64
+}
+
+// CacheStats reports the cache counters; all zero when the cache is off.
+func CacheStats() Stats {
 	sharedMu.RLock()
 	s := shared
 	sharedMu.RUnlock()
 	if s == nil {
-		return 0, 0
+		return Stats{}
 	}
 	s.mu.Lock()
-	stock = len(s.prepared)
+	stock := len(s.prepared)
 	s.mu.Unlock()
-	return stock, s.custom.len()
+	return Stats{StockPrepared: stock, CustomCached: s.custom.len(), StockMisses: s.stockMisses.Load()}
 }
 
 // lru is a mutex-guarded LRU of compiled custom queries.

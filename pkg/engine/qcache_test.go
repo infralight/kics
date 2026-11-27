@@ -29,11 +29,7 @@ func stockTerraform(t *testing.T) ([]model.QueryMetadata, source.RegoLibraries, 
 }
 
 func resetShared(t *testing.T) {
-	t.Cleanup(func() {
-		sharedMu.Lock()
-		shared = nil
-		sharedMu.Unlock()
-	})
+	t.Cleanup(DropShared)
 }
 
 func eval(t *testing.T, q *rego.PreparedEvalQuery, input string) interface{} {
@@ -81,9 +77,7 @@ func TestWarmSharedServesEveryStockQuery(t *testing.T) {
 		_, err := loader.LoadQuery(context.Background(), &queries[i])
 		require.NoError(t, err, queries[i].Query)
 	}
-	prepared, custom := CacheStats()
-	require.Equal(t, len(queries), prepared)
-	require.Zero(t, custom)
+	require.Equal(t, Stats{StockPrepared: len(queries)}, CacheStats())
 
 	findings := 0
 	for _, i := range repeated {
@@ -122,8 +116,55 @@ func TestCustomQueriesAreIsolated(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, eval(t, q, `{"document": [{"id": "d1"}]}`), 1)
 
-	_, customCached := CacheStats()
-	require.Equal(t, 2, customCached, "LRU keeps at most the configured number of custom queries")
+	require.Equal(t, 2, CacheStats().CustomCached, "LRU keeps at most the configured number of custom queries")
 	_, err = loader.LoadQuery(context.Background(), &queries[0])
 	require.NoError(t, err, "stock queries still load after custom failures")
+}
+
+// Two stock queries with the same content share one module and are both served from the shared compiler.
+func TestWarmSharedWithRepeatedContent(t *testing.T) {
+	resetShared(t)
+	queries, common, platform := stockTerraform(t)
+	loader := QueryLoader{commonLibrary: common, platformLibraries: map[string]source.RegoLibraries{"terraform": platform}}
+	twice := []model.QueryMetadata{queries[0], queries[0], queries[1]}
+	twice[1].Query = "the_same_rule_under_another_name"
+
+	n, err := WarmShared(twice, common, platform, 0)
+	require.NoError(t, err)
+	require.Equal(t, len(twice), n)
+	for i := range twice {
+		_, err := loader.LoadQuery(context.Background(), &twice[i])
+		require.NoError(t, err, twice[i].Query)
+	}
+	require.Equal(t, Stats{StockPrepared: 2}, CacheStats())
+}
+
+// A stock query loaded with other libraries or input data than the warmed ones is compiled with them,
+// like a custom query, and counted.
+func TestStockQueryWithOtherLibrariesIsCounted(t *testing.T) {
+	queries, common, platform := stockTerraform(t)
+	otherLibrary := platform
+	otherLibrary.LibraryCode += "\n# a local change\n"
+	otherData := platform
+	otherData.LibraryInputData = `{"a_local_key": true}`
+	tests := []struct {
+		name     string
+		platform source.RegoLibraries
+		want     Stats
+	}{
+		{name: "warmed libraries", platform: platform, want: Stats{StockPrepared: 1}},
+		{name: "another platform library", platform: otherLibrary, want: Stats{CustomCached: 1, StockMisses: 1}},
+		{name: "other input data", platform: otherData, want: Stats{CustomCached: 1, StockMisses: 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetShared(t)
+			_, err := WarmShared(queries, common, platform, 0)
+			require.NoError(t, err)
+			loader := QueryLoader{commonLibrary: common, platformLibraries: map[string]source.RegoLibraries{"terraform": tt.platform}}
+			_, err = loader.LoadQuery(context.Background(), &queries[0])
+			require.NoError(t, err)
+			require.Equal(t, tt.want, CacheStats())
+		})
+	}
 }
