@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -258,4 +259,22 @@ func TestNewMemoryStorage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The services of one scan save their files at the same time.
+func TestMemoryStorage_SaveFileConcurrently(t *testing.T) {
+	const files = 100
+	m := NewMemoryStorage()
+	var wg sync.WaitGroup
+	for i := 0; i < files; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = m.SaveFile(context.Background(), &model.FileMetadata{})
+		}()
+	}
+	wg.Wait()
+	got, err := m.GetFiles(context.Background(), "")
+	require.NoError(t, err)
+	require.Len(t, got, files)
 }
