@@ -155,6 +155,7 @@ func getPaths(g *getterStruct) (string, error) {
 
 	c := make(chan os.Signal, channelLength)
 	signal.Notify(c, os.Interrupt)
+	defer signal.Stop(c)
 
 	select {
 	case <-c:
@@ -166,6 +167,13 @@ func getPaths(g *getterStruct) (string, error) {
 	case err := <-errChan:
 		wg.Wait()
 		return "", err
+	}
+	// the getter cancels its context when it ends, so its error can be ready together with the done
+	// context and the select above may have taken either
+	select {
+	case err := <-errChan:
+		return "", err
+	default:
 	}
 
 	return g.destination, nil
