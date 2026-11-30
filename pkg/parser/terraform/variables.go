@@ -154,5 +154,7 @@ func getInputVariables(inputVariableMap converter.VariableMap, currentPath, file
 		}
 	}
 
+	mutexData.Lock()
 	inputVariableMap["var"] = cty.ObjectVal(variablesMap)
+	mutexData.Unlock()
 }
