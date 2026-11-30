@@ -13,7 +13,7 @@
 //
 // path and output-path are required; other fields left out take the `kics scan` defaults, and queries-path
 // defaults to the stock queries. The report is written to <output-path>/<output-name>.json as by the CLI
-// (the JSON report is always written). reply:
+// (the JSON report is always written; a job whose report another running job is writing gets 409). reply:
 //
 //	{"durationSec":..,"error":"","exitCode":50,"queriesFailed":0}
 //
@@ -38,6 +38,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	consoleHelpers "github.com/Checkmarx/kics/v2/internal/console/helpers"
@@ -94,10 +95,28 @@ func (j *job) prepare(stock string) error {
 	if len(j.Type) == 0 {
 		j.Type = []string{""} // all platforms; the analyzer reads the first element
 	}
+	formats := consoleHelpers.ListReportFormats()
+	if slices.ContainsFunc(j.ReportFormats, func(f string) bool { return strings.EqualFold(f, "all") }) {
+		j.ReportFormats = formats // as the CLI
+	}
+	for _, f := range j.ReportFormats {
+		if !slices.Contains(formats, strings.ToLower(f)) {
+			return fmt.Errorf("unknown report format %q, supported: %s", f, strings.Join(formats, ", "))
+		}
+	}
 	if !slices.ContainsFunc(j.ReportFormats, func(f string) bool { return strings.EqualFold(f, "json") }) {
 		j.ReportFormats = append(j.ReportFormats, "json") // the reply is filled from the JSON report
 	}
 	return nil
+}
+
+// reportFile is the JSON report of the job; pkg/report adds ".json" only to a name without a dot.
+func (j *job) reportFile() string {
+	name := j.OutputName
+	if !strings.Contains(name, ".") {
+		name += ".json"
+	}
+	return filepath.Join(j.OutputPath, name)
 }
 
 // result is the reply to a job.
@@ -114,7 +133,7 @@ type result struct {
 // fromReport fills the exit code and the failed queries from the JSON report of a finished scan:
 // pkg/scan does not return its summary.
 func (r *result) fromReport(j job) error {
-	raw, err := os.ReadFile(filepath.Join(j.OutputPath, j.OutputName+".json"))
+	raw, err := os.ReadFile(j.reportFile())
 	if err != nil {
 		return err
 	}
@@ -157,6 +176,7 @@ func reportResultsWithoutExit() error {
 
 // scanHandler runs one job per request, at most cap(sem) of them at a time.
 func scanHandler(sem chan struct{}, stock string) http.HandlerFunc {
+	var writing sync.Map // reports of the jobs accepted and not finished yet
 	return func(w http.ResponseWriter, r *http.Request) {
 		var j job
 		if err := json.NewDecoder(r.Body).Decode(&j); err != nil {
@@ -167,6 +187,13 @@ func scanHandler(sem chan struct{}, stock string) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		// two jobs writing one report would spoil it, and each would be answered from the other's
+		report := j.reportFile()
+		if _, taken := writing.LoadOrStore(report, struct{}{}); taken {
+			http.Error(w, "another job is writing "+report, http.StatusConflict)
+			return
+		}
+		defer writing.Delete(report)
 		select {
 		case sem <- struct{}{}:
 			defer func() { <-sem }()
