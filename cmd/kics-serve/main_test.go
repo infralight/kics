@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +81,11 @@ func TestJobPrepare(t *testing.T) {
 			},
 		},
 		{
+			name:    "an output-name with a dot is rejected",
+			in:      job{Path: []string{"/work/plan.json"}, OutputPath: "/work", OutputName: "results.sarif"},
+			wantErr: "output-name must not contain a dot",
+		},
+		{
 			name:    "an unknown report format is rejected",
 			in:      job{Path: []string{"/work/plan.json"}, OutputPath: "/work", ReportFormats: []string{"docx"}},
 			wantErr: `unknown report format "docx", supported: ` + strings.Join(consoleHelpers.ListReportFormats(), ", "),
@@ -105,24 +109,6 @@ func TestJobPrepare(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tt.want, j)
-		})
-	}
-}
-
-func TestJobReportFile(t *testing.T) {
-	tests := []struct {
-		name       string
-		outputName string
-		want       string
-	}{
-		{name: "a plain name gets the extension", outputName: "results", want: "/work/results.json"},
-		{name: "a name with a dot is kept, as the report writer keeps it", outputName: "results.v1", want: "/work/results.v1"},
-		{name: "a name that already ends in .json", outputName: "report.json", want: "/work/report.json"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			j := job{OutputPath: "/work", OutputName: tt.outputName}
-			require.Equal(t, filepath.FromSlash(tt.want), j.reportFile())
 		})
 	}
 }

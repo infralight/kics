@@ -12,8 +12,9 @@
 //	 "output-path":"/work","output-name":"results","report-formats":["json"],"type":["Terraform"]}
 //
 // path and output-path are required; other fields left out take the `kics scan` defaults, and queries-path
-// defaults to the stock queries. The report is written to <output-path>/<output-name>.json as by the CLI
-// (the JSON report is always written; a job whose report another running job is writing gets 409). reply:
+// defaults to the stock queries. The report is written to <output-path>/<output-name>.json as by the CLI.
+// The JSON report is always written, output-name must not contain a dot, and a job gets 409 while another
+// running job has the same output-path and output-name. reply:
 //
 //	{"durationSec":..,"error":"","exitCode":50,"queriesFailed":0}
 //
@@ -83,6 +84,11 @@ func (j *job) prepare(stock string) error {
 		j.OutputName = "results"
 	}
 	j.OutputName = filepath.Base(j.OutputName) // as the CLI: a file name inside output-path
+	if strings.Contains(j.OutputName, ".") {
+		// every report format adds its own extension to a plain name; with a dot in it some formats
+		// keep the name as it is and two formats of one job can end up writing the same file
+		return errors.New("output-name must not contain a dot")
+	}
 	if j.MaxFileSize == 0 {
 		j.MaxFileSize = 5 // MB; 0 would skip every non-empty file
 	}
@@ -110,13 +116,9 @@ func (j *job) prepare(stock string) error {
 	return nil
 }
 
-// reportFile is the JSON report of the job; pkg/report adds ".json" only to a name without a dot.
+// reportFile is the JSON report of a prepared job.
 func (j *job) reportFile() string {
-	name := j.OutputName
-	if !strings.Contains(name, ".") {
-		name += ".json"
-	}
-	return filepath.Join(j.OutputPath, name)
+	return filepath.Join(j.OutputPath, j.OutputName+".json")
 }
 
 // result is the reply to a job.
@@ -187,7 +189,8 @@ func scanHandler(sem chan struct{}, stock string) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		// two jobs writing one report would spoil it, and each would be answered from the other's
+		// two jobs with one output path and name would write the same files, and each would be
+		// answered from the other's report
 		report := j.reportFile()
 		if _, taken := writing.LoadOrStore(report, struct{}{}); taken {
 			http.Error(w, "another job is writing "+report, http.StatusConflict)
