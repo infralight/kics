@@ -21,6 +21,8 @@ type MemoryStorage struct {
 
 // SaveFile adds a new file metadata to files collection
 func (m *MemoryStorage) SaveFile(_ context.Context, metadata *model.FileMetadata) error {
+	defer memoryMu.Unlock()
+	memoryMu.Lock()
 	m.allFiles = append(m.allFiles, *metadata)
 	return nil
 }
