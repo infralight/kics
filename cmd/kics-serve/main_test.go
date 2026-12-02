@@ -168,8 +168,14 @@ func TestResultFromReport(t *testing.T) {
 	}
 }
 
+// oneSlotServer runs one job at a time with run in place of a real scan.
+func oneSlotServer(run func(context.Context, job) result) *server {
+	return &server{defaults: defaults{stock: "/queries/terraform"}, slots: make(chan struct{}, 1), runJob: run,
+		draining: make(chan struct{})}
+}
+
 // A job whose caller has gone does not start, whether it was waiting for a slot or one was free.
-func TestScanHandlerSkipsAGoneCaller(t *testing.T) {
+func TestHandleScanSkipsAGoneCaller(t *testing.T) {
 	tests := []struct {
 		name      string
 		slotTaken bool
@@ -179,9 +185,9 @@ func TestScanHandlerSkipsAGoneCaller(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sem := make(chan struct{}, 1)
+			s := oneSlotServer(scanJob)
 			if tt.slotTaken {
-				sem <- struct{}{}
+				s.slots <- struct{}{}
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
@@ -193,7 +199,7 @@ func TestScanHandlerSkipsAGoneCaller(t *testing.T) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					scanHandler(sem, defaults{stock: "/queries/terraform"})(rec, req)
+					s.handleScan(rec, req)
 				}()
 				require.Eventually(t, func() bool {
 					select {
@@ -206,23 +212,22 @@ func TestScanHandlerSkipsAGoneCaller(t *testing.T) {
 				require.Empty(t, rec.Body.String(), "no scan ran")
 			}
 			if tt.slotTaken {
-				require.Len(t, sem, 1, "the slot of the running job is untouched")
+				require.Len(t, s.slots, 1, "the slot of the running job is untouched")
 			} else {
-				require.Empty(t, sem, "the slot is free again")
+				require.Empty(t, s.slots, "the slot is free again")
 			}
 		})
 	}
 }
 
 // A job is refused while another accepted job writes the same report.
-func TestScanHandlerRefusesAReportInUse(t *testing.T) {
-	sem := make(chan struct{}, 1)
-	sem <- struct{}{} // the only slot is taken, so the first job stays accepted and waiting
-	handler := scanHandler(sem, defaults{stock: "/queries/terraform"})
+func TestHandleScanRefusesAReportInUse(t *testing.T) {
+	s := oneSlotServer(scanJob)
+	s.slots <- struct{}{} // the only slot is taken, so the first job stays accepted and waiting
 	body := `{"path":["/nowhere"],"output-path":"` + t.TempDir() + `"}`
 	post := func(ctx context.Context) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		handler(rec, httptest.NewRequest(http.MethodPost, "/scan", strings.NewReader(body)).WithContext(ctx))
+		s.handleScan(rec, httptest.NewRequest(http.MethodPost, "/scan", strings.NewReader(body)).WithContext(ctx))
 		return rec
 	}
 
