@@ -203,6 +203,9 @@ func scanHandler(sem chan struct{}, stock string) http.HandlerFunc {
 		case <-r.Context().Done():
 			return // the caller has gone while the job waited for a slot
 		}
+		if r.Context().Err() != nil {
+			return // a free slot and a gone caller were both ready; a scan must not start cancelled
+		}
 		_ = json.NewEncoder(w).Encode(scanJob(r.Context(), j))
 	}
 }

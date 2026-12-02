@@ -157,28 +157,50 @@ func TestResultFromReport(t *testing.T) {
 	}
 }
 
-// A job that waits for a free slot gives up when its caller has gone.
-func TestScanHandlerStopsWaitingForASlot(t *testing.T) {
-	sem := make(chan struct{}, 1)
-	sem <- struct{}{} // the only slot is taken
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	body := `{"path":["/nowhere"],"output-path":"` + t.TempDir() + `"}`
-	req := httptest.NewRequest(http.MethodPost, "/scan", strings.NewReader(body)).WithContext(ctx)
-	rec := httptest.NewRecorder()
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		scanHandler(sem, "/queries/terraform")(rec, req)
-	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the job is still waiting for a slot")
+// A job whose caller has gone does not start, whether it was waiting for a slot or one was free.
+func TestScanHandlerSkipsAGoneCaller(t *testing.T) {
+	tests := []struct {
+		name      string
+		slotTaken bool
+	}{
+		{name: "the only slot is taken", slotTaken: true},
+		{name: "a slot is free", slotTaken: false},
 	}
-	require.Empty(t, rec.Body.String(), "no scan ran")
-	require.Len(t, sem, 1, "the slot of the running job is untouched")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sem := make(chan struct{}, 1)
+			if tt.slotTaken {
+				sem <- struct{}{}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			body := `{"path":["/nowhere"],"output-path":"` + t.TempDir() + `"}`
+			// a free slot and a gone caller are both ready, and the handler picks either: try it many times
+			for range 50 {
+				req := httptest.NewRequest(http.MethodPost, "/scan", strings.NewReader(body)).WithContext(ctx)
+				rec := httptest.NewRecorder()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					scanHandler(sem, "/queries/terraform")(rec, req)
+				}()
+				require.Eventually(t, func() bool {
+					select {
+					case <-done:
+						return true
+					default:
+						return false
+					}
+				}, 10*time.Second, time.Millisecond, "the job is still waiting for a slot")
+				require.Empty(t, rec.Body.String(), "no scan ran")
+			}
+			if tt.slotTaken {
+				require.Len(t, sem, 1, "the slot of the running job is untouched")
+			} else {
+				require.Empty(t, sem, "the slot is free again")
+			}
+		})
+	}
 }
 
 // A job is refused while another accepted job writes the same report.
