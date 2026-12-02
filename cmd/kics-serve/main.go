@@ -22,6 +22,11 @@
 // failed (error is then set). queriesFailed counts the queries that failed or timed out.
 // GET /healthz -> 200 once warm; GET /stats -> heap and cache counters.
 //
+// Scans are CPU-bound and the query timeout counts wall-clock time, so scans that share a CPU stretch
+// each other's queries towards that timeout. -scan-workers sets the query workers of each parser of a
+// scan (a Terraform job has two parsers: plans and .tf files), -max-concurrent the scans at once. Keep
+// the workers of all running scans within the CPUs of the machine.
+//
 // A scan runs in this process: a panic in one of its goroutines, or the process running out of memory,
 // ends every scan in flight. The caller has to be able to start kics-serve again and run those jobs again.
 package main
@@ -66,11 +71,19 @@ type job struct {
 	Timeout            int      `json:"timeout"`
 	ExcludeQueries     []string `json:"exclude-queries"`
 	CloudProvider      []string `json:"cloud-provider"`
+
+	workers int // query workers per parser, from the process settings
+}
+
+// defaults are the settings of the process that a job leaves out or cannot set.
+type defaults struct {
+	stock   string // queries of a job that names none
+	workers int    // query workers per parser of a scan; 0 = one per CPU
 }
 
 // prepare rejects a job that cannot produce a report and gives the fields it leaves out the `kics scan`
 // defaults; queries default to the stock queries the process was started with.
-func (j *job) prepare(stock string) error {
+func (j *job) prepare(d defaults) error {
 	if len(j.Path) == 0 {
 		return errors.New("path is required")
 	}
@@ -78,7 +91,7 @@ func (j *job) prepare(stock string) error {
 		return errors.New("output-path is required")
 	}
 	if len(j.QueriesPath) == 0 {
-		j.QueriesPath = []string{stock}
+		j.QueriesPath = []string{d.stock}
 	}
 	if j.OutputName == "" {
 		j.OutputName = "results"
@@ -113,6 +126,7 @@ func (j *job) prepare(stock string) error {
 	if !slices.ContainsFunc(j.ReportFormats, func(f string) bool { return strings.EqualFold(f, "json") }) {
 		j.ReportFormats = append(j.ReportFormats, "json") // the reply is filled from the JSON report
 	}
+	j.workers = d.workers
 	return nil
 }
 
@@ -177,7 +191,7 @@ func reportResultsWithoutExit() error {
 }
 
 // scanHandler runs one job per request, at most cap(sem) of them at a time.
-func scanHandler(sem chan struct{}, stock string) http.HandlerFunc {
+func scanHandler(sem chan struct{}, d defaults) http.HandlerFunc {
 	var writing sync.Map // reports of the jobs accepted and not finished yet
 	return func(w http.ResponseWriter, r *http.Request) {
 		var j job
@@ -185,7 +199,7 @@ func scanHandler(sem chan struct{}, stock string) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := j.prepare(stock); err != nil {
+		if err := j.prepare(d); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -214,6 +228,7 @@ func main() {
 	socket := flag.String("socket", "/tmp/kics.sock", "unix socket to listen on")
 	stock := flag.String("queries-path", "./assets/queries/terraform", "stock queries compiled at start")
 	maxConc := flag.Int("max-concurrent", 8, "scans running at once")
+	workers := flag.Int("scan-workers", 0, "query workers per parser of a scan; 0 = one per CPU, as kics scan --parallel 0")
 	customCache := flag.Int("custom-query-cache", engine.DefaultCustomQueryCacheSize,
 		"compiled custom queries kept; each takes about 1-2 MB of memory")
 	logLevel := flag.String("log-level", "error", "zerolog level; debug prints per-query durations")
@@ -221,6 +236,9 @@ func main() {
 	flag.Parse()
 	if *maxConc < 1 {
 		fatal(errors.New("-max-concurrent must be at least 1"))
+	}
+	if *workers < 0 {
+		fatal(errors.New("-scan-workers must not be negative"))
 	}
 	lvl, err := zerolog.ParseLevel(*logLevel)
 	fatal(err)
@@ -253,7 +271,7 @@ func main() {
 			"numGC": ms.NumGC, "stockPrepared": st.StockPrepared, "customCached": st.CustomCached,
 			"stockMisses": st.StockMisses})
 	})
-	mux.HandleFunc("POST /scan", scanHandler(sem, *stock))
+	mux.HandleFunc("POST /scan", scanHandler(sem, defaults{stock: *stock, workers: *workers}))
 
 	_ = os.Remove(*socket)
 	ln, err := net.Listen("unix", *socket)
@@ -274,7 +292,7 @@ func run(ctx context.Context, j job) error {
 		Platform: j.Type, ExcludePlatform: []string{""}, CloudProvider: j.CloudProvider, MaxFileSizeFlag: j.MaxFileSize,
 		SecretsRegexesPath: j.SecretsRegexesPath, QueryExecTimeout: j.Timeout,
 		PreviewLines: 3, MaxResolverDepth: 15, LibrariesPath: "./assets/libraries",
-		ChangedDefaultQueryPath: true, ScanID: uuid.NewString(),
+		ChangedDefaultQueryPath: true, ParallelScanFlag: j.workers, ScanID: uuid.NewString(),
 	}
 	c, err := scan.NewClient(p, progress.InitializePbBuilder(true, false, true), consolePrinter.NewPrinter(true))
 	if err != nil {
