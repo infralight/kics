@@ -29,6 +29,10 @@
 //
 // A scan runs in this process: a panic in one of its goroutines, or the process running out of memory,
 // ends every scan in flight. The caller has to be able to start kics-serve again and run those jobs again.
+//
+// On SIGTERM kics-serve stops listening, lets the running scans finish and answers them, then exits. A job
+// that was still waiting for a slot gets 503 and should be run again elsewhere. Send the signal after the
+// caller has stopped submitting jobs. A second SIGTERM ends the process at once.
 package main
 
 import (
@@ -40,11 +44,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	consoleHelpers "github.com/Checkmarx/kics/v2/internal/console/helpers"
@@ -190,38 +196,83 @@ func reportResultsWithoutExit() error {
 	return consoleHelpers.InitShouldFailArg(nil)
 }
 
-// scanHandler runs one job per request, at most cap(sem) of them at a time.
-func scanHandler(sem chan struct{}, d defaults) http.HandlerFunc {
-	var writing sync.Map // reports of the jobs accepted and not finished yet
-	return func(w http.ResponseWriter, r *http.Request) {
-		var j job
-		if err := json.NewDecoder(r.Body).Decode(&j); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if err := j.prepare(d); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		// two jobs with one output path and name would write the same files, and each would be
-		// answered from the other's report
-		report := j.reportFile()
-		if _, taken := writing.LoadOrStore(report, struct{}{}); taken {
-			http.Error(w, "another job is writing "+report, http.StatusConflict)
-			return
-		}
-		defer writing.Delete(report)
-		select {
-		case sem <- struct{}{}:
-			defer func() { <-sem }()
-		case <-r.Context().Done():
-			return // the caller has gone while the job waited for a slot
-		}
-		if r.Context().Err() != nil {
-			return // a free slot and a gone caller were both ready; a scan must not start cancelled
-		}
-		_ = json.NewEncoder(w).Encode(scanJob(r.Context(), j))
+var errShuttingDown = errors.New("kics-serve is shutting down")
+
+// server runs the jobs it is sent, a limited number at a time, until it is told to drain.
+type server struct {
+	defaults
+	slots    chan struct{}                     // a scan holds one while it runs
+	runJob   func(context.Context, job) result // the scan itself; replaced in tests
+	writing  sync.Map                          // reports of the jobs accepted and not finished yet
+	draining chan struct{}                     // closed when the shutdown starts
+}
+
+func (s *server) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })
+	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		st := engine.CacheStats()
+		_ = json.NewEncoder(w).Encode(map[string]any{"heapInuseMB": ms.HeapInuse >> 20, "sysMB": ms.Sys >> 20,
+			"numGC": ms.NumGC, "stockPrepared": st.StockPrepared, "customCached": st.CustomCached,
+			"stockMisses": st.StockMisses})
+	})
+	mux.HandleFunc("POST /scan", s.handleScan)
+	return mux
+}
+
+// handleScan runs the job of one request.
+func (s *server) handleScan(w http.ResponseWriter, r *http.Request) {
+	var j job
+	if err := json.NewDecoder(r.Body).Decode(&j); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
+	if err := j.prepare(s.defaults); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// two jobs with one output path and name would write the same files, and each would be
+	// answered from the other's report
+	report := j.reportFile()
+	if _, taken := s.writing.LoadOrStore(report, struct{}{}); taken {
+		http.Error(w, "another job is writing "+report, http.StatusConflict)
+		return
+	}
+	defer s.writing.Delete(report)
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	case <-s.draining:
+	case <-r.Context().Done():
+		return // the caller has gone while the job waited for a slot
+	}
+	select {
+	case <-s.draining: // also when a slot came free at the same moment: no job starts during a shutdown
+		http.Error(w, errShuttingDown.Error(), http.StatusServiceUnavailable)
+		return
+	default:
+	}
+	if r.Context().Err() != nil {
+		return // a free slot and a gone caller were both ready; a scan must not start cancelled
+	}
+	_ = json.NewEncoder(w).Encode(s.runJob(r.Context(), j))
+}
+
+// serve answers on ln until stop is done, then drains: the listener closes, a job waiting for a slot is
+// refused, and the running scans finish and are answered.
+func (s *server) serve(stop context.Context, ln net.Listener) error {
+	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(ln) }()
+	select {
+	case err := <-failed:
+		return err
+	case <-stop.Done():
+	}
+	close(s.draining)
+	return srv.Shutdown(context.Background()) // returns once every request has been answered
 }
 
 func main() {
@@ -260,24 +311,21 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, `{"msg":"warm","queries":%d,"sec":%.3f,"gomaxprocs":%d}`+"\n", n, time.Since(t).Seconds(), runtime.GOMAXPROCS(0))
 
-	sem := make(chan struct{}, *maxConc)
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") })
-	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		st := engine.CacheStats()
-		_ = json.NewEncoder(w).Encode(map[string]any{"heapInuseMB": ms.HeapInuse >> 20, "sysMB": ms.Sys >> 20,
-			"numGC": ms.NumGC, "stockPrepared": st.StockPrepared, "customCached": st.CustomCached,
-			"stockMisses": st.StockMisses})
-	})
-	mux.HandleFunc("POST /scan", scanHandler(sem, defaults{stock: *stock, workers: *workers}))
-
+	s := &server{defaults: defaults{stock: *stock, workers: *workers}, slots: make(chan struct{}, *maxConc),
+		runJob: scanJob, draining: make(chan struct{})}
 	_ = os.Remove(*socket)
 	ln, err := net.Listen("unix", *socket)
 	fatal(err)
 	fatal(os.Chmod(*socket, 0o600))
-	fatal(http.Serve(ln, mux))
+
+	stop, unregister := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	go func() {
+		<-stop.Done()
+		unregister() // a second SIGTERM ends the process at once
+		fmt.Fprintln(os.Stderr, `{"msg":"draining"}`)
+	}()
+	fatal(s.serve(stop, ln)) // closing the listener also removes the socket
+	fmt.Fprintln(os.Stderr, `{"msg":"stopped"}`)
 }
 
 // run mirrors what `kics scan` builds from its flags (internal/console/scan.go getScanParameters)
