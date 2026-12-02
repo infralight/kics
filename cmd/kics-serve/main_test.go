@@ -197,7 +197,9 @@ func TestScanHandlerRefusesAReportInUse(t *testing.T) {
 	waiting := make(chan struct{})
 	go func() {
 		defer close(waiting)
-		post(first)
+		// a probe below can hold the report for a moment, so the first job comes back until it is accepted
+		for first.Err() == nil && post(first).Code == http.StatusConflict {
+		}
 	}()
 	gone, cancel := context.WithCancel(context.Background())
 	cancel() // a second job that does not wait: refused once the first one is accepted
