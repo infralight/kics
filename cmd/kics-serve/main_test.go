@@ -28,6 +28,7 @@ func TestJobPrepare(t *testing.T) {
 	tests := []struct {
 		name    string
 		in      job
+		workers int
 		want    job
 		wantErr string
 	}{
@@ -47,6 +48,16 @@ func TestJobPrepare(t *testing.T) {
 			want: job{
 				Path: []string{"/work/plan.json"}, OutputPath: "/work", QueriesPath: []string{stock},
 				OutputName: "results", MaxFileSize: 5, Timeout: 60, CloudProvider: []string{""}, Type: []string{""}, ReportFormats: []string{"json"},
+			},
+		},
+		{
+			name:    "the query workers of the process are set on the job",
+			in:      job{Path: []string{"/work/plan.json"}, OutputPath: "/work"},
+			workers: 1,
+			want: job{
+				Path: []string{"/work/plan.json"}, OutputPath: "/work", QueriesPath: []string{stock},
+				OutputName: "results", MaxFileSize: 5, Timeout: 60, CloudProvider: []string{""}, Type: []string{""}, ReportFormats: []string{"json"},
+				workers: 1,
 			},
 		},
 		{
@@ -102,7 +113,7 @@ func TestJobPrepare(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			j := tt.in
-			err := j.prepare(stock)
+			err := j.prepare(defaults{stock: stock, workers: tt.workers})
 			if tt.wantErr != "" {
 				require.EqualError(t, err, tt.wantErr)
 				return
@@ -182,7 +193,7 @@ func TestScanHandlerSkipsAGoneCaller(t *testing.T) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					scanHandler(sem, "/queries/terraform")(rec, req)
+					scanHandler(sem, defaults{stock: "/queries/terraform"})(rec, req)
 				}()
 				require.Eventually(t, func() bool {
 					select {
@@ -207,7 +218,7 @@ func TestScanHandlerSkipsAGoneCaller(t *testing.T) {
 func TestScanHandlerRefusesAReportInUse(t *testing.T) {
 	sem := make(chan struct{}, 1)
 	sem <- struct{}{} // the only slot is taken, so the first job stays accepted and waiting
-	handler := scanHandler(sem, "/queries/terraform")
+	handler := scanHandler(sem, defaults{stock: "/queries/terraform"})
 	body := `{"path":["/nowhere"],"output-path":"` + t.TempDir() + `"}`
 	post := func(ctx context.Context) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()

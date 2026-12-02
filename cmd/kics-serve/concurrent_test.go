@@ -72,7 +72,7 @@ func findings(t *testing.T, dir string) []string {
 func newJob(t *testing.T, input, out string, queries []string) job {
 	t.Helper()
 	j := job{Path: []string{input}, OutputPath: out, QueriesPath: queries, Type: []string{"Terraform"}}
-	require.NoError(t, j.prepare(stockQueries))
+	require.NoError(t, j.prepare(defaults{stock: stockQueries}))
 	return j
 }
 
