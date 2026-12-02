@@ -3,6 +3,7 @@ package scanner
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -16,7 +17,6 @@ import (
 	"github.com/Checkmarx/kics/v2/pkg/engine/secrets"
 	"github.com/Checkmarx/kics/v2/pkg/engine/source"
 	"github.com/Checkmarx/kics/v2/pkg/kics"
-	"github.com/Checkmarx/kics/v2/pkg/model"
 	"github.com/Checkmarx/kics/v2/pkg/parser"
 	"github.com/Checkmarx/kics/v2/pkg/progress"
 	"github.com/Checkmarx/kics/v2/pkg/resolver"
@@ -93,54 +93,40 @@ func TestScanner_StartScan(t *testing.T) {
 	}
 }
 
-var (
-	errUnreadable = errors.New("unreadable sources")
-	errUnsaved    = errors.New("unsaved results")
-)
-
-type fakeSources struct{ err error }
-
-func (fakeSources) GetBasePaths() []string { return nil }
-
-func (s fakeSources) GetSources(context.Context, model.Extensions, provider.Sink, provider.ResolverSink) error {
-	return s.err
-}
-
-type failingStorage struct{ *storage.MemoryStorage }
-
-func (failingStorage) SaveVulnerabilities(context.Context, []model.Vulnerability) error {
-	return errUnsaved
-}
-
 // Both Terraform parsers (.tf and .json) fail in every case, so the scan gets another error after it
 // has returned the first one.
 func TestScanner_PrepareAndScan(t *testing.T) {
-	// cancelled, so that the engine skips its queries
-	ctx, cancel := context.WithCancel(context.Background())
+	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 
 	tests := []struct {
 		name    string
-		sources fakeSources
+		path    string
 		wantErr error
 	}{
-		{name: "no_parser_can_read_its_sources", sources: fakeSources{err: errUnreadable}, wantErr: errUnreadable},
-		{name: "no_parser_can_save_its_results", wantErr: errUnsaved},
+		{name: "the_path_does_not_exist", path: "missing", wantErr: fs.ErrNotExist},
+		{name: "the_scan_is_cancelled", path: "../../test/fixtures/all_auth_users_get_read_access/test", wantErr: context.Canceled},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			services, store, err := createServices([]string{"terraform"}, []string{""})
+			services, _, err := createServices([]string{"terraform"}, []string{""})
 			require.NoError(t, err)
 			require.Len(t, services, 2)
+			files, err := provider.NewFileSystemSourceProvider([]string{filepath.FromSlash(tt.path)}, []string{})
+			require.NoError(t, err)
 			for _, service := range services {
-				service.SourceProvider = tt.sources
-				service.Storage = failingStorage{store}
+				service.SourceProvider = files
+				service.MaxFileSize = 5
+				// its own storage and tracker: the services write them at the same time
+				service.Storage = storage.NewMemoryStorage()
+				service.Tracker, err = tracker.NewTracker(3)
+				require.NoError(t, err)
 			}
 			running := runtime.NumGoroutine()
-			err = PrepareAndScan(ctx, "console", false, 15, progress.PbBuilder{Silent: true}, services)
+			err = PrepareAndScan(cancelled, "console", false, 15, progress.PbBuilder{Silent: true}, services)
 			require.ErrorIs(t, err, tt.wantErr)
-			// The other service reports its error after the scan has returned: wait for it to finish.
+			// The other service reports its error after the scan has returned: wait for all of it to end.
 			for deadline := time.Now().Add(10 * time.Second); runtime.NumGoroutine() > running; {
 				require.True(t, time.Now().Before(deadline), "the scan left goroutines running")
 				time.Sleep(time.Millisecond)

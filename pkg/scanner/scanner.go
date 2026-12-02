@@ -74,11 +74,12 @@ func StartScan(ctx context.Context, scanID string,
 
 	go func() {
 		defer func() {
-			close(currentQuery)
 			close(wgDone)
 			fmt.Println("\r")
 		}()
 		wg.Wait()
+		// Every service has returned: end the progress bar, which a failed service leaves short of its total.
+		close(currentQuery)
 		wgProg.Wait()
 	}()
 
