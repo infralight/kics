@@ -129,15 +129,21 @@ func (c *CITracker) TrackVersion(retrievedVersion model.Version) {
 
 // TrackFileFoundCountLines - information about the lines of the scanned files
 func (c *CITracker) TrackFileFoundCountLines(countLines int) {
+	c.syncFileMutex.Lock()
+	defer c.syncFileMutex.Unlock()
 	c.FoundCountLines += countLines
 }
 
 // TrackFileParseCountLines - information about the lines of the parsed files
 func (c *CITracker) TrackFileParseCountLines(countLines int) {
+	c.syncFileMutex.Lock()
+	defer c.syncFileMutex.Unlock()
 	c.ParsedCountLines += countLines
 }
 
 // TrackFileIgnoreCountLines - information about the lines ignored of the parsed files
 func (c *CITracker) TrackFileIgnoreCountLines(countLines int) {
+	c.syncFileMutex.Lock()
+	defer c.syncFileMutex.Unlock()
 	c.IgnoreCountLines += countLines
 }

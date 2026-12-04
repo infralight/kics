@@ -2,6 +2,7 @@ package tracker
 
 import (
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/Checkmarx/kics/v2/pkg/model"
@@ -191,4 +192,25 @@ func TestNewTracker(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The services of one scan count the lines of their files at the same time.
+func TestCITracker_CountLinesConcurrently(t *testing.T) {
+	const files = 100
+	c, err := NewTracker(3)
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	for i := 0; i < files; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.TrackFileFoundCountLines(3)
+			c.TrackFileParseCountLines(2)
+			c.TrackFileIgnoreCountLines(1)
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, 3*files, c.FoundCountLines)
+	require.Equal(t, 2*files, c.ParsedCountLines)
+	require.Equal(t, files, c.IgnoreCountLines)
 }

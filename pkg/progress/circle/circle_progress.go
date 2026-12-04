@@ -13,6 +13,7 @@ import (
 const (
 	barWidth     = 0
 	sleepTimeout = 100
+	doneKey      = "done"
 )
 
 // ProgressBar is a struct that holds the required fields for
@@ -27,7 +28,10 @@ type ProgressBar struct {
 // NewProgressBar creates a new instance of a Circle Progress Bar
 func NewProgressBar(label string, silent bool) ProgressBar {
 	newPb := pb.New64(constants.MaxInteger)
-	tmp := fmt.Sprintf(`{{ %q }} {{(cycle . "\\" "-" "|" "/" "-" "|" )}}`, label)
+	// one template for both states: the bar reads its template in its own goroutine while it renders,
+	// so Close sets a value of the bar, which is locked, instead of replacing the template
+	tmp := fmt.Sprintf(`{{ %q }}{{ if string . %q }}Done{{ else }} {{(cycle . "\\" "-" "|" "/" "-" "|" )}}{{ end }}`,
+		label, doneKey)
 	newPb.SetWidth(barWidth)
 	newPb.SetTemplateString(tmp)
 	if silent {
@@ -62,8 +66,8 @@ func (p ProgressBar) Start() {
 }
 
 // Close stops the Circle Progress Bar and
-// changes the template to done
+// changes it to done
 func (p ProgressBar) Close() error {
-	p.pBar.SetTemplateString(fmt.Sprintf("%sDone", p.label))
+	p.pBar.Set(doneKey, "true")
 	return p.close()
 }

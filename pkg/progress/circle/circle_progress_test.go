@@ -49,6 +49,13 @@ func TestCircle_NewProgressBar(t *testing.T) {
 	}
 }
 
+// A closed bar shows its label and "Done".
+func TestCircle_CloseShowsDone(t *testing.T) {
+	bar := NewProgressBar("test: ", true)
+	require.NoError(t, bar.Close())
+	require.Equal(t, "test: Done", bar.pBar.String())
+}
+
 func TestCircle_Start(t *testing.T) {
 	type fields struct {
 		pbar ProgressBar
