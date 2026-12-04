@@ -146,6 +146,8 @@ func getPaths(g *getterStruct) (string, error) {
 	go func() {
 		defer wg.Done()
 		defer g.cancel()
+		getterMu.Lock()
+		defer getterMu.Unlock()
 		if err := client.Get(); err != nil {
 			errChan <- err
 		}
@@ -153,6 +155,7 @@ func getPaths(g *getterStruct) (string, error) {
 
 	c := make(chan os.Signal, channelLength)
 	signal.Notify(c, os.Interrupt)
+	defer signal.Stop(c)
 
 	select {
 	case <-c:
@@ -164,6 +167,13 @@ func getPaths(g *getterStruct) (string, error) {
 	case err := <-errChan:
 		wg.Wait()
 		return "", err
+	}
+	// the getter cancels its context when it ends, so its error can be ready together with the done
+	// context and the select above may have taken either
+	select {
+	case err := <-errChan:
+		return "", err
+	default:
 	}
 
 	return g.destination, nil
@@ -231,3 +241,7 @@ func isEncrypted(sourceFile string) bool {
 	}
 	return false
 }
+
+// getterMu serialises go-getter: its default getters are package globals that every
+// client.Get reconfigures, which races when several scans run in one process.
+var getterMu sync.Mutex
