@@ -6,10 +6,12 @@ import (
 	"testing"
 	"time"
 
+	consoleHelpers "github.com/Checkmarx/kics/v2/internal/console/helpers"
 	"github.com/Checkmarx/kics/v2/internal/tracker"
 	"github.com/Checkmarx/kics/v2/pkg/model"
 	"github.com/Checkmarx/kics/v2/pkg/printer"
 	"github.com/Checkmarx/kics/v2/pkg/progress"
+	"github.com/Checkmarx/kics/v2/test"
 	"github.com/stretchr/testify/require"
 )
 
@@ -334,4 +336,40 @@ func Test_resolveOutputs(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+// An embedded scan with findings and the default exit options returns to its caller with the report written and
+// nothing on stdout. Without Embedded the same call would print the findings and end the process with code 50.
+func Test_postScan_embedded(t *testing.T) {
+	require.NoError(t, consoleHelpers.InitShouldIgnoreArg("none"))
+	require.NoError(t, consoleHelpers.InitShouldFailArg(nil))
+
+	outputPath := t.TempDir()
+	c := Client{
+		Tracker: &tracker.CITracker{Version: model.Version{Latest: false, LatestVersionTag: "9.9.9"}},
+		ScanParams: &Parameters{
+			Embedded:        true,
+			DisableFullDesc: true,
+			QueriesPath:     []string{"custom-queries"},
+			OutputPath:      outputPath,
+			OutputName:      "results",
+			ReportFormats:   []string{"json"},
+		},
+		ProBarBuilder: progress.InitializePbBuilder(true, false, true),
+		Printer:       printer.NewPrinter(true),
+	}
+	results := &Results{Results: []model.Vulnerability{{
+		QueryID: "1", QueryName: "query", Severity: model.SeverityHigh, FileName: "main.tf", Line: 1,
+	}}}
+
+	var err error
+	stdout, captureErr := test.CaptureOutput(func() error {
+		err = c.postScan(results)
+		return nil
+	})
+
+	require.NoError(t, captureErr)
+	require.NoError(t, err)
+	require.Empty(t, stdout)
+	require.FileExists(t, filepath.Join(outputPath, "results.json"))
 }

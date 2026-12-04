@@ -50,6 +50,9 @@ type Parameters struct {
 	UseOldSeverities            bool
 	MaxResolverDepth            int
 	KicsComputeNewSimID         bool
+	// Embedded is set by a program that runs the scan inside its own process. The scan then writes nothing to
+	// stdout and never exits the process: the report files and the returned error are its whole output.
+	Embedded bool
 }
 
 // Client represents a scan client
