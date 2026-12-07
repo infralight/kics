@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -74,17 +75,30 @@ func mergedInputData(q *model.QueryMetadata, common, platform source.RegoLibrari
 	return d
 }
 
+// newStore builds the data store of a query. inmem.NewFromReader panics on data that is not a JSON
+// object, so the data is checked first and the caller gets an error.
+func newStore(data string) (storage.Store, error) {
+	var object map[string]interface{}
+	if err := json.Unmarshal([]byte(data), &object); err != nil {
+		return nil, fmt.Errorf("input data is not a JSON object: %w", err)
+	}
+	return inmem.NewFromReader(bytes.NewBufferString(data)), nil
+}
+
 // WarmShared compiles libraries + stock queries once and enables the cache for this process.
-// It fails (and leaves the cache off) unless every query compiled, so a bad build cannot
-// silently run with fewer queries.
+// It fails unless every query compiled, so a bad build cannot silently run with fewer queries.
+// A failed call leaves the cache as it was: off, or the one an earlier call enabled.
 func WarmShared(queries []model.QueryMetadata, common, platform source.RegoLibraries, customCacheSize int) (int, error) {
 	if len(queries) == 0 {
 		return 0, fmt.Errorf("no stock queries")
 	}
 	data := mergedInputData(&queries[0], common, platform)
+	store, err := newStore(data)
+	if err != nil {
+		return 0, fmt.Errorf("stock queries: %w", err)
+	}
 	mods := map[string]*ast.Module{}
 	pkgOf := map[string]string{}
-	var err error
 	if mods["Common"], err = ast.ParseModule("Common", common.LibraryCode); err != nil {
 		return 0, err
 	}
@@ -125,7 +139,7 @@ func WarmShared(queries []model.QueryMetadata, common, platform source.RegoLibra
 	}
 	s := &sharedQueries{
 		compiler: c,
-		store:    inmem.NewFromReader(bytes.NewBufferString(data)),
+		store:    store,
 		pkgOf:    pkgOf,
 		common:   common.LibraryCode,
 		platform: platform.LibraryCode,
@@ -168,12 +182,16 @@ func loadCached(common, platform source.RegoLibraries, inputData string,
 	}
 	var e *compiled
 	build := func() (rego.PreparedEvalQuery, error) { // custom query: stock compile, kept in the LRU
+		store, storeErr := newStore(inputData)
+		if storeErr != nil {
+			return rego.PreparedEvalQuery{}, storeErr
+		}
 		return rego.New(
 			rego.Query(regoQuery),
 			rego.Module("Common", common.LibraryCode),
 			rego.Module("Generic", platform.LibraryCode),
 			rego.Module(query.Query, query.Content),
-			rego.Store(inmem.NewFromReader(bytes.NewBufferString(inputData))),
+			rego.Store(store),
 			rego.UnsafeBuiltins(unsafeRegoFunctions),
 		).PrepareForEval(context.Background())
 	}
@@ -193,7 +211,9 @@ func loadCached(common, platform source.RegoLibraries, inputData string,
 			).PrepareForEval(context.Background())
 		}
 	} else {
-		e = s.custom.get(queryKey(common.LibraryCode, platform.LibraryCode, inputData, query.Content))
+		// the name is part of the key: it is the id of the query's module, so the same content can
+		// compile under one name and fail under another
+		e = s.custom.get(queryKey(common.LibraryCode, platform.LibraryCode, inputData, query.Query, query.Content))
 	}
 	// background ctx in build: a cancelled scan must not leave a cached error
 	e.once.Do(func() { e.q, e.err = build() })

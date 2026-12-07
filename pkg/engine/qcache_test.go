@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Checkmarx/kics/v2/pkg/engine/source"
@@ -165,6 +166,76 @@ func TestStockQueryWithOtherLibrariesIsCounted(t *testing.T) {
 			_, err = loader.LoadQuery(context.Background(), &queries[0])
 			require.NoError(t, err)
 			require.Equal(t, tt.want, CacheStats())
+		})
+	}
+}
+
+// A custom query named like a library module takes that library's place and cannot use it, while the
+// same content under another name compiles. Neither may get the other's cached result.
+func TestCustomQueriesWithTheSameContent(t *testing.T) {
+	queries, common, platform := stockTerraform(t)
+	var content string
+	for i := range queries {
+		if strings.Contains(queries[i].Content, "common_lib.") {
+			content = queries[i].Content + "\n# a custom copy\n"
+			break
+		}
+	}
+	require.NotEmpty(t, content, "fixture assumption: some stock query uses the common library")
+	tests := []struct {
+		name  string
+		order []string
+	}{
+		{name: "the library's name first", order: []string{"Common", "rule"}},
+		{name: "the ordinary name first", order: []string{"rule", "Common"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetShared(t)
+			_, err := WarmShared(queries, common, platform, 0)
+			require.NoError(t, err)
+			loader := QueryLoader{commonLibrary: common, platformLibraries: map[string]source.RegoLibraries{"terraform": platform}}
+			for _, name := range tt.order {
+				_, err := loader.LoadQuery(context.Background(),
+					&model.QueryMetadata{Query: name, Platform: "terraform", InputData: "{}", Content: content})
+				if name == "Common" {
+					require.Error(t, err)
+					continue
+				}
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// Input data that is not a JSON object is an error for the caller, not a panic.
+func TestInputDataThatIsNotJSON(t *testing.T) {
+	queries, common, platform := stockTerraform(t)
+	badLibrary := platform
+	badLibrary.LibraryInputData = "{not json"
+	custom := model.QueryMetadata{Query: "custom", Platform: "terraform", InputData: "{not json",
+		Content: "package Cx\n\nCxPolicy[result] { result := {\"documentId\": input.document[i].id} }"}
+	tests := []struct {
+		name     string
+		platform source.RegoLibraries
+		load     *model.QueryMetadata
+	}{
+		{name: "the library data at warm-up", platform: badLibrary},
+		{name: "the data of a custom query", platform: platform, load: &custom},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetShared(t)
+			_, err := WarmShared(queries, common, tt.platform, 0)
+			if tt.load == nil {
+				require.ErrorContains(t, err, "not a JSON object")
+				require.Equal(t, Stats{}, CacheStats(), "the cache stays off")
+				return
+			}
+			require.NoError(t, err)
+			loader := QueryLoader{commonLibrary: common, platformLibraries: map[string]source.RegoLibraries{"terraform": tt.platform}}
+			_, err = loader.LoadQuery(context.Background(), tt.load)
+			require.ErrorContains(t, err, "not a JSON object")
 		})
 	}
 }
