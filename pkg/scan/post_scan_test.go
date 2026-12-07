@@ -6,10 +6,12 @@ import (
 	"testing"
 	"time"
 
+	consoleHelpers "github.com/Checkmarx/kics/v2/internal/console/helpers"
 	"github.com/Checkmarx/kics/v2/internal/tracker"
 	"github.com/Checkmarx/kics/v2/pkg/model"
 	"github.com/Checkmarx/kics/v2/pkg/printer"
 	"github.com/Checkmarx/kics/v2/pkg/progress"
+	"github.com/Checkmarx/kics/v2/test"
 	"github.com/stretchr/testify/require"
 )
 
@@ -332,6 +334,59 @@ func Test_resolveOutputs(t *testing.T) {
 			c.Printer = printer.NewPrinter(true)
 			err := c.postScan(tt.scanResults)
 			require.NoError(t, err)
+		})
+	}
+}
+
+// Run after a scan that found a HIGH finding with custom queries and an outdated version.
+func Test_postScan(t *testing.T) {
+	cases := []struct {
+		name         string
+		embedded     bool
+		ignoreOnExit string
+		wantStdout   string
+	}{
+		// With the default exit options a scan in a terminal would end the process here with code 50.
+		{name: "an embedded scan returns with nothing on stdout", embedded: true, ignoreOnExit: "none"},
+		{name: "a scan in a terminal prints its findings", ignoreOnExit: "results", wantStdout: "Results Summary"},
+	}
+	t.Cleanup(func() { require.NoError(t, consoleHelpers.InitShouldIgnoreArg("results")) })
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, consoleHelpers.InitShouldIgnoreArg(tc.ignoreOnExit))
+			require.NoError(t, consoleHelpers.InitShouldFailArg(nil))
+			outputPath := t.TempDir()
+			c := Client{
+				Tracker: &tracker.CITracker{Version: model.Version{Latest: false, LatestVersionTag: "9.9.9"}},
+				ScanParams: &Parameters{
+					Embedded:        tc.embedded,
+					DisableFullDesc: true,
+					QueriesPath:     []string{"custom-queries"},
+					OutputPath:      outputPath,
+					OutputName:      "results",
+					ReportFormats:   []string{"json"},
+				},
+				ProBarBuilder: progress.InitializePbBuilder(true, false, true),
+				Printer:       printer.NewPrinter(true),
+			}
+			results := &Results{Results: []model.Vulnerability{{
+				QueryID: "1", QueryName: "query", Severity: model.SeverityHigh, FileName: "main.tf", Line: 1,
+			}}}
+
+			var err error
+			stdout, captureErr := test.CaptureOutput(func() error {
+				err = c.postScan(results)
+				return nil
+			})
+
+			require.NoError(t, captureErr)
+			require.NoError(t, err)
+			require.FileExists(t, filepath.Join(outputPath, "results.json"))
+			if tc.wantStdout == "" {
+				require.Empty(t, stdout)
+				return
+			}
+			require.Contains(t, stdout, tc.wantStdout)
 		})
 	}
 }

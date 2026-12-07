@@ -50,6 +50,10 @@ type Parameters struct {
 	UseOldSeverities            bool
 	MaxResolverDepth            int
 	KicsComputeNewSimID         bool
+	// Embedded is set by a program that runs the scan inside its own process. The scan then writes nothing to
+	// stdout, draws no progress bars and never exits the process: the report files, the returned error and
+	// the log are its whole output. The log goes to zerolog's global logger, which the program owns.
+	Embedded bool
 }
 
 // Client represents a scan client
@@ -76,6 +80,11 @@ func NewClient(params *Parameters, proBarBuilder *progress.PbBuilder, customPrin
 	store := storage.NewMemoryStorage()
 
 	excludeResultsMap := getExcludeResultsMap(params.ExcludeResults)
+
+	if params.Embedded {
+		// no progress bars either, whatever builder the caller passed
+		proBarBuilder = &progress.PbBuilder{Silent: true, Quiet: true}
+	}
 
 	return &Client{
 		ScanParams:        params,

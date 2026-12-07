@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Checkmarx/kics/v2/pkg/model"
+	"github.com/Checkmarx/kics/v2/test"
 	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/stretchr/testify/require"
 )
@@ -72,6 +73,33 @@ func TestRecordFailedQueryIsSafeAndKeepsTheFirstError(t *testing.T) {
 			require.Len(t, c.GetFailedQueries(), 51)
 			c.ResetFailedQueries()
 			require.Empty(t, c.GetFailedQueries())
+		})
+	}
+}
+
+// The blank line before an error log goes to stdout unless the inspector is quiet.
+func TestQuietInspectorKeepsOffStdout(t *testing.T) {
+	cases := []struct {
+		name  string
+		quiet bool
+		want  string
+	}{
+		{name: "a scan in a terminal", want: "\n"},
+		{name: "a quiet inspector", quiet: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			expired, cancel := context.WithCancel(context.Background())
+			cancel()
+			c := &Inspector{failedQueries: map[string]error{}, Quiet: tc.quiet}
+			qctx := &QueryContext{Query: &PreparedQuery{Metadata: model.QueryMetadata{Query: "q", Platform: "Terraform"}}}
+			results := rego.ResultSet{{Bindings: map[string]interface{}{"result": []interface{}{map[string]interface{}{}}}}}
+			stdout, err := test.CaptureOutput(func() error {
+				_, _ = c.DecodeQueryResults(qctx, expired, results)
+				return nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, stdout)
 		})
 	}
 }

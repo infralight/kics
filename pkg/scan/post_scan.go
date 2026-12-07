@@ -58,8 +58,10 @@ func (c *Client) resolveOutputs(
 	log.Debug().Msg("console.resolveOutputs()")
 
 	usingCustomQueries := usingCustomQueries(c.ScanParams.QueriesPath)
-	if err := consolePrinter.PrintResult(summary, printer, usingCustomQueries); err != nil {
-		return err
+	if !c.ScanParams.Embedded {
+		if err := consolePrinter.PrintResult(summary, printer, usingCustomQueries); err != nil {
+			return err
+		}
 	}
 	if c.ScanParams.PayloadPath != "" {
 		if err := report.ExportJSONReport(
@@ -133,6 +135,11 @@ func (c *Client) postScan(scanResults *Results) error {
 
 	logger := consolePrinter.NewLogger(nil)
 	consolePrinter.PrintScanDuration(&logger, time.Since(c.ScanStartTime))
+
+	// Everything below is for the terminal of `kics scan`: two notes on stdout and the exit code.
+	if c.ScanParams.Embedded {
+		return nil
+	}
 
 	printVersionCheck(c.Printer, &summary)
 
