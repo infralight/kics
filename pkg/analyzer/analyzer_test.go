@@ -467,3 +467,37 @@ func TestAnalyzer_Analyze(t *testing.T) {
 		})
 	}
 }
+
+// The workers can finish before the collector starts: their unwanted paths are then waiting in the buffer
+// at the moment done becomes ready.
+func TestComputeValuesKeepsBufferedUnwanted(t *testing.T) {
+	cases := []struct {
+		name     string
+		buffered []string
+		want     []string
+	}{
+		{name: "nothing waiting", want: []string{}},
+		{name: "one path waiting", buffered: []string{"a.yaml"}, want: []string{"a.yaml"}},
+		{name: "a path waiting twice is kept once", buffered: []string{"a.yaml", "b.yaml", "a.yaml"}, want: []string{"a.yaml", "b.yaml"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// select picks between ready channels at random, so one run would pass half the time without the fix
+			for i := 0; i < 100; i++ {
+				types, loc := make(chan string), make(chan int)
+				unwanted := make(chan string, len(tc.buffered))
+				for _, path := range tc.buffered {
+					unwanted <- path
+				}
+				done := make(chan bool, 1)
+				done <- true
+
+				gotTypes, gotUnwanted, gotLOC := computeValues(types, unwanted, loc, done)
+
+				require.Empty(t, gotTypes)
+				require.Equal(t, tc.want, gotUnwanted)
+				require.Zero(t, gotLOC)
+			}
+		})
+	}
+}
