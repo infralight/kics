@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"github.com/Checkmarx/kics/v2/assets"
+	consoleHelpers "github.com/Checkmarx/kics/v2/internal/console/helpers"
 	"github.com/Checkmarx/kics/v2/pkg/engine/source"
 	"github.com/Checkmarx/kics/v2/pkg/model"
 	consolePrinter "github.com/Checkmarx/kics/v2/pkg/printer"
@@ -182,41 +183,60 @@ func Test_CreateQueryFilter(t *testing.T) {
 	}
 }
 
-// A whole embedded scan, from the files to the report, leaves stdout empty, with a builder that would draw bars.
-func Test_PerformScan_embedded(t *testing.T) {
-	outputPath := t.TempDir()
-	params := Parameters{
-		Embedded: true,
-		ExcludePaths: []string{
-			"./../../test/fixtures/test_scan_cloudfront_logging_disabled/metadata.json",
-			"./../../test/fixtures/test_scan_cloudfront_logging_disabled/test/positive_expected_result.tf",
-		},
-		Path:                    []string{"./../../test/fixtures/test_scan_cloudfront_logging_disabled/test/positive1.yaml"},
-		QueriesPath:             []string{"./../../test/fixtures/test_scan_cloudfront_logging_disabled"},
-		PreviewLines:            3,
-		CloudProvider:           []string{"aws"},
-		Platform:                []string{"CloudFormation"},
-		ChangedDefaultQueryPath: true,
-		MaxFileSizeFlag:         100,
-		QueryExecTimeout:        60,
-		DisableFullDesc:         true,
-		OutputPath:              outputPath,
-		OutputName:              "results",
-		ReportFormats:           []string{"json"},
+// A whole scan of a fixture with one finding, from the files to the report.
+func Test_PerformScan(t *testing.T) {
+	cases := []struct {
+		name       string
+		embedded   bool
+		wantStdout string
+	}{
+		// The builder passed in would draw bars; an embedded scan must not use it.
+		{name: "an embedded scan leaves stdout empty", embedded: true},
+		{name: "a scan in a terminal prints its findings", wantStdout: "Results Summary"},
 	}
+	// The second case has a finding: keep it from ending the test process with its exit code.
+	require.NoError(t, consoleHelpers.InitShouldIgnoreArg("results"))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outputPath := t.TempDir()
+			params := Parameters{
+				Embedded: tc.embedded,
+				ExcludePaths: []string{
+					"./../../test/fixtures/test_scan_cloudfront_logging_disabled/metadata.json",
+					"./../../test/fixtures/test_scan_cloudfront_logging_disabled/test/positive_expected_result.tf",
+				},
+				Path:                    []string{"./../../test/fixtures/test_scan_cloudfront_logging_disabled/test/positive1.yaml"},
+				QueriesPath:             []string{"./../../test/fixtures/test_scan_cloudfront_logging_disabled"},
+				PreviewLines:            3,
+				CloudProvider:           []string{"aws"},
+				Platform:                []string{"CloudFormation"},
+				ChangedDefaultQueryPath: true,
+				MaxFileSizeFlag:         100,
+				QueryExecTimeout:        60,
+				DisableFullDesc:         true,
+				OutputPath:              outputPath,
+				OutputName:              "results",
+				ReportFormats:           []string{"json"},
+			}
 
-	var err error
-	stdout, captureErr := test.CaptureOutput(func() error {
-		var c *Client
-		if c, err = NewClient(&params, &progress.PbBuilder{}, consolePrinter.NewPrinter(false)); err != nil {
-			return nil
-		}
-		err = c.PerformScan(context.Background())
-		return nil
-	})
+			var err error
+			stdout, captureErr := test.CaptureOutput(func() error {
+				var c *Client
+				if c, err = NewClient(&params, &progress.PbBuilder{}, consolePrinter.NewPrinter(false)); err != nil {
+					return nil
+				}
+				err = c.PerformScan(context.Background())
+				return nil
+			})
 
-	require.NoError(t, captureErr)
-	require.NoError(t, err)
-	require.Empty(t, stdout)
-	require.FileExists(t, filepath.Join(outputPath, "results.json"))
+			require.NoError(t, captureErr)
+			require.NoError(t, err)
+			require.FileExists(t, filepath.Join(outputPath, "results.json"))
+			if tc.wantStdout == "" {
+				require.Empty(t, stdout)
+				return
+			}
+			require.Contains(t, stdout, tc.wantStdout)
+		})
+	}
 }

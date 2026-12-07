@@ -338,38 +338,55 @@ func Test_resolveOutputs(t *testing.T) {
 	}
 }
 
-// An embedded scan with findings and the default exit options returns to its caller with the report written and
-// nothing on stdout. Without Embedded the same call would print the findings and end the process with code 50.
-func Test_postScan_embedded(t *testing.T) {
-	require.NoError(t, consoleHelpers.InitShouldIgnoreArg("none"))
-	require.NoError(t, consoleHelpers.InitShouldFailArg(nil))
-
-	outputPath := t.TempDir()
-	c := Client{
-		Tracker: &tracker.CITracker{Version: model.Version{Latest: false, LatestVersionTag: "9.9.9"}},
-		ScanParams: &Parameters{
-			Embedded:        true,
-			DisableFullDesc: true,
-			QueriesPath:     []string{"custom-queries"},
-			OutputPath:      outputPath,
-			OutputName:      "results",
-			ReportFormats:   []string{"json"},
-		},
-		ProBarBuilder: progress.InitializePbBuilder(true, false, true),
-		Printer:       printer.NewPrinter(true),
+// Run after a scan that found a HIGH finding with custom queries and an outdated version.
+func Test_postScan(t *testing.T) {
+	cases := []struct {
+		name         string
+		embedded     bool
+		ignoreOnExit string
+		wantStdout   string
+	}{
+		// With the default exit options a scan in a terminal would end the process here with code 50.
+		{name: "an embedded scan returns with nothing on stdout", embedded: true, ignoreOnExit: "none"},
+		{name: "a scan in a terminal prints its findings", ignoreOnExit: "results", wantStdout: "Results Summary"},
 	}
-	results := &Results{Results: []model.Vulnerability{{
-		QueryID: "1", QueryName: "query", Severity: model.SeverityHigh, FileName: "main.tf", Line: 1,
-	}}}
+	t.Cleanup(func() { require.NoError(t, consoleHelpers.InitShouldIgnoreArg("results")) })
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, consoleHelpers.InitShouldIgnoreArg(tc.ignoreOnExit))
+			require.NoError(t, consoleHelpers.InitShouldFailArg(nil))
+			outputPath := t.TempDir()
+			c := Client{
+				Tracker: &tracker.CITracker{Version: model.Version{Latest: false, LatestVersionTag: "9.9.9"}},
+				ScanParams: &Parameters{
+					Embedded:        tc.embedded,
+					DisableFullDesc: true,
+					QueriesPath:     []string{"custom-queries"},
+					OutputPath:      outputPath,
+					OutputName:      "results",
+					ReportFormats:   []string{"json"},
+				},
+				ProBarBuilder: progress.InitializePbBuilder(true, false, true),
+				Printer:       printer.NewPrinter(true),
+			}
+			results := &Results{Results: []model.Vulnerability{{
+				QueryID: "1", QueryName: "query", Severity: model.SeverityHigh, FileName: "main.tf", Line: 1,
+			}}}
 
-	var err error
-	stdout, captureErr := test.CaptureOutput(func() error {
-		err = c.postScan(results)
-		return nil
-	})
+			var err error
+			stdout, captureErr := test.CaptureOutput(func() error {
+				err = c.postScan(results)
+				return nil
+			})
 
-	require.NoError(t, captureErr)
-	require.NoError(t, err)
-	require.Empty(t, stdout)
-	require.FileExists(t, filepath.Join(outputPath, "results.json"))
+			require.NoError(t, captureErr)
+			require.NoError(t, err)
+			require.FileExists(t, filepath.Join(outputPath, "results.json"))
+			if tc.wantStdout == "" {
+				require.Empty(t, stdout)
+				return
+			}
+			require.Contains(t, stdout, tc.wantStdout)
+		})
+	}
 }
