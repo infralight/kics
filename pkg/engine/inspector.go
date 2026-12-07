@@ -87,6 +87,10 @@ type Inspector struct {
 	useOldSeverities     bool
 	numWorkers           int
 	kicsComputeNewSimID  bool
+
+	// Quiet keeps the inspector from writing to stdout the blank line that takes an error log off the
+	// progress bar's line.
+	Quiet bool
 }
 
 // QueryContext contains the context where the query is executed, which scan it belongs, basic information of query,
@@ -325,7 +329,7 @@ func (c *Inspector) Inspect(
 	// Collect all the results
 	for result := range results {
 		if result.err != nil {
-			fmt.Println()
+			c.breakLine()
 			sentryReport.ReportSentry(&sentryReport.Report{
 				Message:  fmt.Sprintf("Inspector. query executed with error, query=%s", queries[result.queryID].Query),
 				Err:      result.err,
@@ -376,6 +380,13 @@ func (c *Inspector) GetCoverageReport() cover.Report {
 	return c.coverageReport
 }
 
+// breakLine takes what is logged next off the progress bar's line
+func (c *Inspector) breakLine() {
+	if !c.Quiet {
+		fmt.Println()
+	}
+}
+
 // GetFailedQueries returns a copy of the map of failed queries and the associated error
 func (c *Inspector) GetFailedQueries() map[string]error {
 	c.failedQueriesMu.Lock()
@@ -411,7 +422,7 @@ func (c *Inspector) doRun(ctx *QueryContext) (vulns []model.Vulnerability, err e
 		if r := recover(); r != nil {
 			errMessage := fmt.Sprintf("Recovered from panic during query '%s' run. ", ctx.Query.Metadata.Query)
 			err = fmt.Errorf("panic: %v", r)
-			fmt.Println()
+			c.breakLine()
 			log.Err(err).Msg(errMessage)
 		}
 	}()
@@ -493,7 +504,7 @@ func (c *Inspector) DecodeQueryResults(
 	}
 
 	if timeOut {
-		fmt.Println()
+		c.breakLine()
 		log.Err(ctxTimeout.Err()).Msgf(
 			"Timeout processing the results of the query: %s %s",
 			ctx.Query.Metadata.Platform,

@@ -19,6 +19,8 @@ type PBar interface {
 // Silent is set to true when all progress bars should be silent
 type PbBuilder struct {
 	Silent bool
+	// Quiet keeps the scan from writing the line break that ends the progress bars to stdout.
+	Quiet bool
 }
 
 // InitializePbBuilder creates an instace of a PbBuilder

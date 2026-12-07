@@ -7,6 +7,7 @@ import (
 	"github.com/Checkmarx/kics/v2/pkg/model"
 	consolePrinter "github.com/Checkmarx/kics/v2/pkg/printer"
 	"github.com/Checkmarx/kics/v2/pkg/progress"
+	"github.com/Checkmarx/kics/v2/test"
 	"github.com/stretchr/testify/require"
 	"path/filepath"
 	"testing"
@@ -179,4 +180,43 @@ func Test_CreateQueryFilter(t *testing.T) {
 			require.Equal(t, tt.expectedOutput, *v)
 		})
 	}
+}
+
+// A whole embedded scan, from the files to the report, leaves stdout empty, with a builder that would draw bars.
+func Test_PerformScan_embedded(t *testing.T) {
+	outputPath := t.TempDir()
+	params := Parameters{
+		Embedded: true,
+		ExcludePaths: []string{
+			"./../../test/fixtures/test_scan_cloudfront_logging_disabled/metadata.json",
+			"./../../test/fixtures/test_scan_cloudfront_logging_disabled/test/positive_expected_result.tf",
+		},
+		Path:                    []string{"./../../test/fixtures/test_scan_cloudfront_logging_disabled/test/positive1.yaml"},
+		QueriesPath:             []string{"./../../test/fixtures/test_scan_cloudfront_logging_disabled"},
+		PreviewLines:            3,
+		CloudProvider:           []string{"aws"},
+		Platform:                []string{"CloudFormation"},
+		ChangedDefaultQueryPath: true,
+		MaxFileSizeFlag:         100,
+		QueryExecTimeout:        60,
+		DisableFullDesc:         true,
+		OutputPath:              outputPath,
+		OutputName:              "results",
+		ReportFormats:           []string{"json"},
+	}
+
+	var err error
+	stdout, captureErr := test.CaptureOutput(func() error {
+		var c *Client
+		if c, err = NewClient(&params, &progress.PbBuilder{}, consolePrinter.NewPrinter(false)); err != nil {
+			return nil
+		}
+		err = c.PerformScan(context.Background())
+		return nil
+	})
+
+	require.NoError(t, captureErr)
+	require.NoError(t, err)
+	require.Empty(t, stdout)
+	require.FileExists(t, filepath.Join(outputPath, "results.json"))
 }
