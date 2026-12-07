@@ -120,6 +120,35 @@ func TestJson_parseTFPlan(t *testing.T) {
 			},
 		},
 		{
+			name: "test - keep resources whose addresses in snake case collide with each other or with a name",
+			args: args{
+				doc: planDoc(map[string]interface{}{
+					"resources": []map[string]interface{}{
+						bucket("aws_s3_bucket.aws_s3_bucket_c_0", "aws_s3_bucket_c_0", "named"),
+						bucket("aws_s3_bucket.c[0]", "c", "c0"),
+						bucket("aws_s3_bucket.c[1]", "c", "c1"),
+						bucket(`aws_s3_bucket.e["EU"]`, "e", "eu"),
+						bucket(`aws_s3_bucket.e["a-b"]`, "e", "dash"),
+						bucket(`aws_s3_bucket.e["a_b"]`, "e", "underscore"),
+						bucket(`aws_s3_bucket.e["z"]`, "e", "z"),
+					},
+				}),
+			},
+			want: model.Document{
+				"resource": map[string]interface{}{
+					"aws_s3_bucket": map[string]interface{}{
+						"aws_s3_bucket_c_0":     map[string]interface{}{"acl": "named"},
+						"aws_s3_bucket_c_0_2":   map[string]interface{}{"acl": "c0"},
+						"c":                     map[string]interface{}{"acl": "c1"},
+						"aws_s3_bucket_e_eu":    map[string]interface{}{"acl": "eu"},
+						"aws_s3_bucket_e_a_b":   map[string]interface{}{"acl": "dash"},
+						"aws_s3_bucket_e_a_b_2": map[string]interface{}{"acl": "underscore"},
+						"e":                     map[string]interface{}{"acl": "z"},
+					},
+				},
+			},
+		},
+		{
 			name: "test - should not parse tfplan",
 			args: args{
 				doc: model.Document{

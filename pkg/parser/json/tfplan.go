@@ -2,6 +2,7 @@ package json
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -9,7 +10,7 @@ import (
 	hcl_plan "github.com/hashicorp/terraform-json"
 )
 
-var nonAlphanumeric = regexp.MustCompile(`[^a-zA-Z0-9]+`)
+var nonAlphanumeric = regexp.MustCompile(`[^a-z0-9]+`)
 
 // KicsPlan is an auxiliary structure for parsing tfplans as a KICS Document
 type KicsPlan struct {
@@ -50,21 +51,26 @@ func readPlan(plan *hcl_plan.Plan) model.Document {
 
 	resources := moduleResources(plan.PlannedValues.RootModule)
 	// Resources of one type and name in different modules, or instances of one count or for_each, would overwrite each
-	// other. The last one keeps its name as before, and the others are keyed by their address in snake case, so the
-	// name queries take it as a name.
+	// other. The last one keeps its name as before. The others are keyed by their address in snake case, which
+	// "Name Is Not Snake Case" accepts, after every kept name is in place so that no alias replaces a resource.
 	lastAddress := make(map[string]string, len(resources))
 	for _, resource := range resources {
 		lastAddress[resource.Type+"."+resource.Name] = resource.Address
-	}
-	for _, resource := range resources {
 		if _, ok := kp.Resource[resource.Type]; !ok {
 			kp.Resource[resource.Type] = make(KicsPlanResource)
 		}
-		name := resource.Name
+	}
+	var renamed []*hcl_plan.StateResource
+	for _, resource := range resources {
 		if lastAddress[resource.Type+"."+resource.Name] != resource.Address {
-			name = strings.Trim(nonAlphanumeric.ReplaceAllString(resource.Address, "_"), "_")
+			renamed = append(renamed, resource)
+			continue
 		}
-		kp.Resource[resource.Type][name] = resource.AttributeValues
+		kp.Resource[resource.Type][resource.Name] = resource.AttributeValues
+	}
+	for _, resource := range renamed {
+		named := kp.Resource[resource.Type]
+		named[freeAlias(named, resource.Address)] = resource.AttributeValues
 	}
 
 	doc := model.Document{}
@@ -79,6 +85,18 @@ func readPlan(plan *hcl_plan.Plan) model.Document {
 	}
 
 	return doc
+}
+
+// freeAlias returns the address in snake case, with a number appended if a resource of the type already has that key
+func freeAlias(named KicsPlanResource, address string) string {
+	alias := strings.Trim(nonAlphanumeric.ReplaceAllString(strings.ToLower(address), "_"), "_")
+	key := alias
+	for i := 2; ; i++ {
+		if _, taken := named[key]; !taken {
+			return key
+		}
+		key = fmt.Sprintf("%s_%d", alias, i)
+	}
 }
 
 // moduleResources returns the resources of a module and of its child modules, the module's own first
