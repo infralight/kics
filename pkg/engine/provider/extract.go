@@ -84,6 +84,7 @@ func GetSources(source []string) (ExtractedPath, error) {
 
 		pwd, err := os.Getwd()
 		if err != nil {
+			log.Error().Msgf("error getting wd: %s", err)
 			return ExtractedPath{}, fmt.Errorf("error getting wd: %w", err)
 		}
 
