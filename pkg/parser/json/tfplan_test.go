@@ -61,6 +61,65 @@ func TestJson_parseTFPlan(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "test - keep resources of one type and name in sibling and nested modules",
+			args: args{
+				doc: planDoc(map[string]interface{}{
+					"resources": []map[string]interface{}{bucket("aws_s3_bucket.this", "this", "root")},
+					"child_modules": []map[string]interface{}{
+						{
+							"address":   "module.a",
+							"resources": []map[string]interface{}{bucket("module.a.aws_s3_bucket.this", "this", "a")},
+							"child_modules": []map[string]interface{}{
+								{
+									"address":   "module.a.module.n",
+									"resources": []map[string]interface{}{bucket("module.a.module.n.aws_s3_bucket.this", "this", "n")},
+								},
+							},
+						},
+						{
+							"address":   "module.b",
+							"resources": []map[string]interface{}{bucket("module.b.aws_s3_bucket.this", "this", "b")},
+						},
+					},
+				}),
+			},
+			want: model.Document{
+				"resource": map[string]interface{}{
+					"aws_s3_bucket": map[string]interface{}{
+						"aws_s3_bucket_this":                   map[string]interface{}{"acl": "root"},
+						"module_a_aws_s3_bucket_this":          map[string]interface{}{"acl": "a"},
+						"module_a_module_n_aws_s3_bucket_this": map[string]interface{}{"acl": "n"},
+						"this":                                 map[string]interface{}{"acl": "b"},
+					},
+				},
+			},
+		},
+		{
+			name: "test - keep every instance of a count and a for_each",
+			args: args{
+				doc: planDoc(map[string]interface{}{
+					"resources": []map[string]interface{}{
+						bucket("aws_s3_bucket.c[0]", "c", "c0"),
+						bucket("aws_s3_bucket.c[1]", "c", "c1"),
+						bucket(`aws_s3_bucket.e["us-east-1"]`, "e", "e1"),
+						bucket(`aws_s3_bucket.e["eu-west-1"]`, "e", "e2"),
+						bucket("aws_s3_bucket.solo", "solo", "solo"),
+					},
+				}),
+			},
+			want: model.Document{
+				"resource": map[string]interface{}{
+					"aws_s3_bucket": map[string]interface{}{
+						"aws_s3_bucket_c_0":         map[string]interface{}{"acl": "c0"},
+						"c":                         map[string]interface{}{"acl": "c1"},
+						"aws_s3_bucket_e_us_east_1": map[string]interface{}{"acl": "e1"},
+						"e":                         map[string]interface{}{"acl": "e2"},
+						"solo":                      map[string]interface{}{"acl": "solo"},
+					},
+				},
+			},
+		},
+		{
 			name: "test - should not parse tfplan",
 			args: args{
 				doc: model.Document{
@@ -84,5 +143,26 @@ func TestJson_parseTFPlan(t *testing.T) {
 			}
 			require.Equal(t, tt.want, got)
 		})
+	}
+}
+
+func planDoc(rootModule map[string]interface{}) model.Document {
+	return model.Document{
+		"format_version":    "1.2",
+		"terraform_version": "1.5.7",
+		"planned_values":    map[string]interface{}{"root_module": rootModule},
+		"resource_changes":  []map[string]interface{}{},
+		"configuration":     map[string]interface{}{},
+	}
+}
+
+func bucket(address, name, acl string) map[string]interface{} {
+	return map[string]interface{}{
+		"address":       address,
+		"mode":          "managed",
+		"type":          "aws_s3_bucket",
+		"name":          name,
+		"provider_name": "registry.terraform.io/hashicorp/aws",
+		"values":        map[string]interface{}{"acl": acl},
 	}
 }

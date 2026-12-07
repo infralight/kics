@@ -2,10 +2,14 @@ package json
 
 import (
 	"encoding/json"
+	"regexp"
+	"strings"
 
 	"github.com/Checkmarx/kics/v2/pkg/model"
 	hcl_plan "github.com/hashicorp/terraform-json"
 )
+
+var nonAlphanumeric = regexp.MustCompile(`[^a-zA-Z0-9]+`)
 
 // KicsPlan is an auxiliary structure for parsing tfplans as a KICS Document
 type KicsPlan struct {
@@ -44,7 +48,24 @@ func readPlan(plan *hcl_plan.Plan) model.Document {
 		Resource: make(map[string]KicsPlanResource),
 	}
 
-	kp.readModule(plan.PlannedValues.RootModule)
+	resources := moduleResources(plan.PlannedValues.RootModule)
+	// Resources of one type and name in different modules, or instances of one count or for_each, would overwrite each
+	// other. The last one keeps its name as before, and the others are keyed by their address in snake case, so the
+	// name queries take it as a name.
+	lastAddress := make(map[string]string, len(resources))
+	for _, resource := range resources {
+		lastAddress[resource.Type+"."+resource.Name] = resource.Address
+	}
+	for _, resource := range resources {
+		if _, ok := kp.Resource[resource.Type]; !ok {
+			kp.Resource[resource.Type] = make(KicsPlanResource)
+		}
+		name := resource.Name
+		if lastAddress[resource.Type+"."+resource.Name] != resource.Address {
+			name = strings.Trim(nonAlphanumeric.ReplaceAllString(resource.Address, "_"), "_")
+		}
+		kp.Resource[resource.Type][name] = resource.AttributeValues
+	}
 
 	doc := model.Document{}
 
@@ -60,20 +81,12 @@ func readPlan(plan *hcl_plan.Plan) model.Document {
 	return doc
 }
 
-// readModule will iterate over all planned_value getting the information required
-func (kp *KicsPlan) readModule(module *hcl_plan.StateModule) {
-	// initialize all the types interfaces
-	for _, resource := range module.Resources {
-		if _, ok := kp.Resource[resource.Type]; !ok {
-			kp.Resource[resource.Type] = make(map[string]KicsPlanNamedResource)
-		}
-	}
-	// fill in all the types interfaces
-	for _, resource := range module.Resources {
-		kp.Resource[resource.Type][resource.Name] = resource.AttributeValues
-	}
-
+// moduleResources returns the resources of a module and of its child modules, the module's own first
+func moduleResources(module *hcl_plan.StateModule) []*hcl_plan.StateResource {
+	var resources []*hcl_plan.StateResource
+	resources = append(resources, module.Resources...)
 	for _, childModule := range module.ChildModules {
-		kp.readModule(childModule)
+		resources = append(resources, moduleResources(childModule)...)
 	}
+	return resources
 }
