@@ -8,10 +8,10 @@ This repo is consumed in exactly three ways, by two services:
 | Consumer | Form | What it runs | Code line |
 |---|---|---|---|
 | **iac-ci** (kics-worker) | **Binary** | `kics scan`, one process per scan | `main`, release `v<N>` |
-| **iac-ci** (kics-worker) | **Server** | `kics-serve`, one long-lived process for many scans | `main` |
+| **iac-ci** (kics-worker) | **Library** | `pkg/scan`, imported and run inside the worker process | `main`, by module tag |
 | **governance** (governance-runner) | **SDK** | the Go packages, imported and run in-process | tags `v2.1.21-infralight.N` |
 
-iac-ci uses the binary and the server; governance uses the SDK. The two services run different code
+iac-ci uses the binary and the library; governance uses the SDK. The two services run different code
 lines, so check which one a change reaches before assuming it affects a service.
 
 ## 1. Binary in iac-ci: kics-worker (in production)
@@ -50,22 +50,33 @@ lines, so check which one a change reaches before assuming it affects a service.
 - **Changes on `main` do not reach governance**, and fixes on the tag line do not reach the worker.
   An engine fix that both need has to be made on both lines.
 
-## 3. Server in iac-ci: `kics-serve` (replacing the binary in production)
+## 3. Library in iac-ci: kics-worker (replacing the binary in production)
 
-- **What it is:** `cmd/kics-serve`, a long-lived standalone app on a unix socket. It compiles the stock
-  Terraform queries once (`engine.WarmShared`, `pkg/engine/qcache.go`) and runs each `POST /scan` job
-  as a normal `pkg/scan` scan in-process. It replaces the per-scan `kics scan` exec in the kics-worker,
-  so treat it as the production path for iac-ci scans, not as an experiment.
-- **Status:** landing through the `INFL-23346-*` PRs, based on `main`. Until the rollout is complete
-  the binary in section 1 is still what runs; check the kics-worker Dockerfile to see which one is
-  live. The release workflow has to build and publish `kics-serve` before the worker can pin it.
-- **Same contract as the binary:** everything the worker depends on in section 1 (queries from
-  `assets/queries/terraform`, report fields, exit-code meaning) still applies.
-- **What changes compared with the binary:** scans share one process, so package-level state, an
-  unrecovered panic, a `log.Fatal`/`os.Exit`, or a concurrent map write in engine code ends every scan
-  in flight. Treat any global in `pkg/` as shared between tenants.
-- **Reply contract:** `exitCode` (same meaning as the CLI exit code) and `queriesFailed`, read from the
-  JSON report, which is always written.
+- **What it is:** the kics-worker imports this module and runs each scan in its own process through
+  `pkg/scan` (`scan.NewClient`, `Client.PerformScan`), the same code path as `kics scan`, with
+  `scan.Parameters.Embedded` set. The stock Terraform queries are compiled once per process
+  (`engine.WarmShared`, `pkg/engine/qcache.go`). It replaces the per-scan `kics scan` exec, so treat it
+  as the production path for iac-ci scans, not as an experiment.
+- **Line:** `main`, pinned in iac-ci by a module tag cut from `main`. That tag series is separate from
+  `v2.1.21-infralight.N`; never tag `main` with a name from the governance series.
+- **Status:** landing through the `INFL-23346-*` PRs. Until the rollout is complete the binary in
+  section 1 is still what runs; check `components/kics-worker/go.mod` and the Dockerfile in iac-ci to
+  see which one is live.
+- **Same contract as the binary:** the queries from `assets/queries/terraform` and the report fields in
+  section 1 still apply. There is no exit code: the worker gets the returned error and reads the JSON
+  report, which is always written.
+- **What changes compared with the binary:**
+  - Scans share the worker's process, so package-level state, an unrecovered panic, a
+    `log.Fatal`/`os.Exit`, or a concurrent map write in engine code ends the worker and every scan in
+    flight. Treat any global in `pkg/` as shared between tenants.
+  - The process stdout is the worker's log stream. With `Embedded` a scan writes nothing to stdout;
+    keep it that way and send messages to the zerolog global logger, which the worker owns.
+  - This repo's `go.mod` becomes a build input of iac-ci. A dependency bump here moves the versions
+    the worker is built with, and through the iac-ci workspace those of its other components. Say so
+    in the PR when `go.mod` changes.
+- **API it calls:** `scan.Parameters`, `scan.NewClient`, `Client.PerformScan`,
+  `progress.InitializePbBuilder`, `printer.NewPrinter`, `source.NewFilesystemSource`,
+  `engine.WarmShared`. Keep these signatures stable on `main`, or change iac-ci in step.
 
 ## Not using this fork
 
@@ -75,25 +86,27 @@ lines, so check which one a change reaches before assuming it affects a service.
 ## Rule: every change must work for all three consumers
 
 Before changing anything under `pkg/`, `internal/` or `assets/`, check it against the binary, the SDK
-and the server, and say in the PR description how each one is affected (or why it is not).
+and the library, and say in the PR description how each one is affected (or why it is not).
 
 - **Binary (one process per scan):** CLI flags, exit codes and the JSON report fields listed in
-  section 1 must not change meaning. Stock query or library edits change production findings.
-- **SDK (governance imports the packages):** do not change or remove the exported signatures listed in
-  section 2 without a matching change in governance. Behaviour must not depend on `cmd/` setup such as
-  flag parsing, `InitShouldIgnoreArg` or a working directory containing `assets/`. Return errors; never
+  section 1 must not change meaning. Stock query or Rego library edits change production findings.
+- **SDK and library (governance and the worker import the packages):** do not change or remove the
+  exported signatures listed in sections 2 and 3 without a matching change in the service that calls
+  them. Behaviour must not depend on `cmd/` setup such as flag parsing, `InitShouldIgnoreArg` or a
+  working directory containing `assets/`. Return errors; never
   `os.Exit`, `log.Fatal` or panic from library code. New behaviour that a library caller did not ask
   for (caches, background goroutines, global settings) must be off unless explicitly enabled.
-- **Server (many scans in one process):** no new package-level mutable state; put state on the
-  instance (parser, inspector, service). Anything shared needs a lock and a `go test -race` test that
-  runs scans concurrently. Bound memory per process, not per scan.
+- **Library (many scans in the worker's process):** no new package-level mutable state; put state on
+  the instance (parser, inspector, service). Anything shared needs a lock and a `go test -race` test
+  that runs scans concurrently. Bound memory per process, not per scan.
 - **Both code lines:** an engine fix usually applies to `main` and to the `v2.1.21-infralight` line.
   Make it on both, or note in the PR which line is missing it. When the lines are merged, each side's
   fixes must survive: decode timeout failing the query, the locked `failedQueries` map and
   `ResetFailedQueries` from the SDK line; the instance-owned Terraform variable map, the secrets
   metadata lock and the compiled-query cache from `main`.
 - **Tests:** a change to shared engine code needs a test that exercises it the way each consumer does:
-  through `kics scan`, through `engine.NewInspector` directly, and concurrently in one process.
+  through `kics scan`, through `engine.NewInspector` directly, and through `pkg/scan` with scans
+  running concurrently in one process.
 
 ## Working here
 
