@@ -629,7 +629,21 @@ func computeValues(types, unwanted chan string, locCount chan int, done chan boo
 				typeSlice = append(typeSlice, i)
 			}
 		case <-done:
-			return typeSlice, unwantedSlice, val
+			// unwanted is buffered: a worker can leave a path in it and finish, so done and the path are
+			// ready together and select may take done first. Take what is still waiting before returning.
+			for {
+				select {
+				case i, ok := <-unwanted:
+					if !ok {
+						return typeSlice, unwantedSlice, val
+					}
+					if !utils.Contains(i, unwantedSlice) {
+						unwantedSlice = append(unwantedSlice, i)
+					}
+				default:
+					return typeSlice, unwantedSlice, val
+				}
+			}
 		}
 	}
 }

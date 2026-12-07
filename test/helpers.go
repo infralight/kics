@@ -30,10 +30,9 @@ func CaptureOutput(funcToExec execute) (string, error) {
 	r, w, _ := os.Pipe()
 	os.Stdout = w
 
-	err := funcToExec()
-
 	outC := make(chan string)
 
+	// read while funcToExec writes: a pipe holds a limited amount, and a writer blocks once it is full
 	go func() {
 		var buf bytes.Buffer
 		if _, errs := io.Copy(&buf, r); errs != nil {
@@ -41,6 +40,8 @@ func CaptureOutput(funcToExec execute) (string, error) {
 		}
 		outC <- buf.String()
 	}()
+
+	err := funcToExec()
 
 	if errs := w.Close(); errs != nil {
 		return "", errs
