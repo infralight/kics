@@ -10,13 +10,12 @@ package engine
 // Without WarmShared (the CLI), LoadQuery behaves exactly as upstream.
 
 import (
-	"bytes"
 	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -26,6 +25,7 @@ import (
 	"github.com/open-policy-agent/opa/rego"
 	"github.com/open-policy-agent/opa/storage"
 	"github.com/open-policy-agent/opa/storage/inmem"
+	"github.com/open-policy-agent/opa/util"
 	"github.com/rs/zerolog/log"
 )
 
@@ -76,13 +76,17 @@ func mergedInputData(q *model.QueryMetadata, common, platform source.RegoLibrari
 }
 
 // newStore builds the data store of a query. inmem.NewFromReader panics on data that is not a JSON
-// object, so the data is checked first and the caller gets an error.
+// object, so the data is decoded here, the way that function decodes it, and the caller gets an error.
+// JSON null is empty data, as in source.MergeInputData.
 func newStore(data string) (storage.Store, error) {
 	var object map[string]interface{}
-	if err := json.Unmarshal([]byte(data), &object); err != nil {
+	if err := util.NewJSONDecoder(strings.NewReader(data)).Decode(&object); err != nil {
 		return nil, fmt.Errorf("input data is not a JSON object: %w", err)
 	}
-	return inmem.NewFromReader(bytes.NewBufferString(data)), nil
+	if object == nil {
+		object = map[string]interface{}{}
+	}
+	return inmem.NewFromObject(object), nil
 }
 
 // WarmShared compiles libraries + stock queries once and enables the cache for this process.

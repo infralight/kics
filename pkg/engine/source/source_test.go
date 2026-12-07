@@ -128,6 +128,18 @@ func TestMergeInputData(t *testing.T) {
 			customData:  `{"test": "merge", "merge": "success"}`,
 			want:        `{"test": "merge","merge": "success"}`,
 		},
+		{
+			name:        "Should take null default data as empty",
+			defaultData: `null`,
+			customData:  `{"merge": "success"}`,
+			want:        `{"merge": "success"}`,
+		},
+		{
+			name:        "Should take null custom data as empty",
+			defaultData: `{"test": "success"}`,
+			customData:  `null`,
+			want:        `{"test": "success"}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

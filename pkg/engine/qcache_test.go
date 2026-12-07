@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Checkmarx/kics/v2/pkg/engine/source"
@@ -183,11 +184,14 @@ func TestCustomQueriesWithTheSameContent(t *testing.T) {
 	}
 	require.NotEmpty(t, content, "fixture assumption: some stock query uses the common library")
 	tests := []struct {
-		name  string
-		order []string
+		name       string
+		order      []string
+		concurrent bool
 	}{
 		{name: "the library's name first", order: []string{"Common", "rule"}},
 		{name: "the ordinary name first", order: []string{"rule", "Common"}},
+		{name: "both names from scans that overlap", concurrent: true,
+			order: []string{"Common", "rule", "rule", "Common", "Common", "rule", "rule", "Common"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -195,14 +199,26 @@ func TestCustomQueriesWithTheSameContent(t *testing.T) {
 			_, err := WarmShared(queries, common, platform, 0)
 			require.NoError(t, err)
 			loader := QueryLoader{commonLibrary: common, platformLibraries: map[string]source.RegoLibraries{"terraform": platform}}
-			for _, name := range tt.order {
-				_, err := loader.LoadQuery(context.Background(),
-					&model.QueryMetadata{Query: name, Platform: "terraform", InputData: "{}", Content: content})
-				if name == "Common" {
-					require.Error(t, err)
+			errs := make([]error, len(tt.order))
+			var wg sync.WaitGroup
+			for i, name := range tt.order {
+				load := func() {
+					_, errs[i] = loader.LoadQuery(context.Background(),
+						&model.QueryMetadata{Query: name, Platform: "terraform", InputData: "{}", Content: content})
+				}
+				if !tt.concurrent {
+					load()
 					continue
 				}
-				require.NoError(t, err)
+				wg.Go(load)
+			}
+			wg.Wait()
+			for i, name := range tt.order {
+				if name == "Common" {
+					require.Error(t, errs[i])
+					continue
+				}
+				require.NoError(t, errs[i])
 			}
 		})
 	}
@@ -236,6 +252,34 @@ func TestInputDataThatIsNotJSON(t *testing.T) {
 			loader := QueryLoader{commonLibrary: common, platformLibraries: map[string]source.RegoLibraries{"terraform": tt.platform}}
 			_, err = loader.LoadQuery(context.Background(), tt.load)
 			require.ErrorContains(t, err, "not a JSON object")
+		})
+	}
+}
+
+// newStore takes what OPA's own store reader takes, and returns an error where that reader panics.
+func TestNewStore(t *testing.T) {
+	tests := []struct {
+		name    string
+		data    string
+		wantErr bool
+	}{
+		{name: "an object", data: `{"a": {"b": 1}}`},
+		{name: "an empty object", data: `{}`},
+		{name: "null is empty data", data: `null`},
+		{name: "a number outside float64", data: `{"n": 1e400}`},
+		{name: "broken JSON", data: `{not json`, wantErr: true},
+		{name: "no data at all", data: ``, wantErr: true},
+		{name: "an array", data: `[1]`, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store, err := newStore(tt.data)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "not a JSON object")
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, store)
 		})
 	}
 }
