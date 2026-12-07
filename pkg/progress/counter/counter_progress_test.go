@@ -20,7 +20,7 @@ func TestCounter_Start(t *testing.T) {
 	}{
 		{
 			name:    "test_counter_progress_bar",
-			counter: 9,
+			counter: 10,
 			fields: fields{
 				label: "test",
 				total: 10,
@@ -29,7 +29,7 @@ func TestCounter_Start(t *testing.T) {
 		},
 		{
 			name:    "test_counter_progress_bar_silent",
-			counter: 9,
+			counter: 10,
 			fields: fields{
 				label: "test",
 				total: 10,
@@ -46,9 +46,12 @@ func TestCounter_Start(t *testing.T) {
 			pb := NewProgressBar(tt.fields.label, tt.fields.total, prog, wg, tt.silent)
 			go pb.Start()
 
-			for i := 0; i <= tt.counter; i++ {
+			for i := 0; i < tt.counter; i++ {
 				prog <- 1
 			}
+			// a send returns when the bar has received the value, not when it has counted it:
+			// wait for the bar to reach its total and stop before reading the count
+			wg.Wait()
 			require.Equal(t, int64(tt.counter), pb.pBar.Current())
 		})
 	}
