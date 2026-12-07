@@ -2,8 +2,10 @@ package test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -93,4 +95,29 @@ func Test_ChangeCurrentDir(t *testing.T) {
 		})
 	}
 
+}
+
+func Test_CaptureOutput(t *testing.T) {
+	cases := []struct {
+		name string
+		size int
+	}{
+		{name: "a short line", size: 16},
+		// a writer blocks once the pipe is full, so this case hangs if nothing reads while it writes
+		{name: "more than a pipe holds", size: 4 << 20},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := strings.Repeat("x", tc.size)
+
+			got, err := CaptureOutput(func() error {
+				fmt.Print(want)
+				return nil
+			})
+
+			require.NoError(t, err)
+			require.Equal(t, len(want), len(got))
+			require.True(t, want == got)
+		})
+	}
 }

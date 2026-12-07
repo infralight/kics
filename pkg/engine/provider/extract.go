@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/signal"
@@ -83,7 +84,7 @@ func GetSources(source []string) (ExtractedPath, error) {
 
 		pwd, err := os.Getwd()
 		if err != nil {
-			log.Fatal().Msgf("Error getting wd: %s", err)
+			return ExtractedPath{}, fmt.Errorf("error getting wd: %w", err)
 		}
 
 		opts := []getter.ClientOption{}
