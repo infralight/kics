@@ -2,7 +2,10 @@ package scanner
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -86,6 +89,79 @@ func TestScanner_StartScan(t *testing.T) {
 			err = StartScan(tt.ctx.ctx, tt.args.scanID, progress.PbBuilder{}, services)
 			require.NoError(t, err)
 			require.NotEmpty(t, &store)
+		})
+	}
+}
+
+// Both Terraform parsers (.tf and .json) fail in every case, so the scan gets another error after it
+// has returned the first one.
+func TestScanner_PrepareAndScan(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	tests := []struct {
+		name    string
+		path    string
+		wantErr error
+	}{
+		{name: "the_path_does_not_exist", path: "missing", wantErr: fs.ErrNotExist},
+		{name: "the_scan_is_cancelled", path: "../../test/fixtures/all_auth_users_get_read_access/test", wantErr: context.Canceled},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			services, _, err := createServices([]string{"terraform"}, []string{""})
+			require.NoError(t, err)
+			require.Len(t, services, 2)
+			files, err := provider.NewFileSystemSourceProvider([]string{filepath.FromSlash(tt.path)}, []string{})
+			require.NoError(t, err)
+			for _, service := range services {
+				service.SourceProvider = files
+				service.MaxFileSize = 5
+				// its own storage and tracker: the services write them at the same time
+				service.Storage = storage.NewMemoryStorage()
+				service.Tracker, err = tracker.NewTracker(3)
+				require.NoError(t, err)
+			}
+			running := runtime.NumGoroutine()
+			err = PrepareAndScan(cancelled, "console", false, 15, progress.PbBuilder{Silent: true}, services)
+			require.ErrorIs(t, err, tt.wantErr)
+			// The other service reports its error after the scan has returned: wait for all of it to end.
+			for deadline := time.Now().Add(10 * time.Second); runtime.NumGoroutine() > running; {
+				require.True(t, time.Now().Before(deadline), "the scan left goroutines running")
+				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+}
+
+func TestScanner_FirstError(t *testing.T) {
+	failure := errors.New("a service failed")
+	tests := []struct {
+		name     string
+		reported []error
+		returned bool
+		wantErr  error
+	}{
+		{name: "a_service_fails_while_others_run", reported: []error{failure}, wantErr: failure},
+		{name: "a_service_fails_and_all_have_returned", reported: []error{failure}, returned: true, wantErr: failure},
+		{name: "no_service_fails", returned: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// With an error waiting and the services done, select may take either: repeat to see both.
+			for range 50 {
+				errCh := make(chan error, len(tt.reported))
+				for _, err := range tt.reported {
+					errCh <- err
+				}
+				done := make(chan bool)
+				if tt.returned {
+					close(done)
+				}
+				require.Equal(t, tt.wantErr, firstError(errCh, done))
+			}
 		})
 	}
 }
