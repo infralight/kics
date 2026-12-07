@@ -12,6 +12,10 @@ import (
 
 type serviceSlice []*kics.Service
 
+// scanErrorsPerService is how many errors kics.Service.StartScan can report: one each for the secrets
+// inspection, the query inspection and saving the results.
+const scanErrorsPerService = 3
+
 func PrepareAndScan(
 	ctx context.Context,
 	scanID string,
@@ -23,7 +27,8 @@ func PrepareAndScan(
 	metrics.Metric.Start("prepare_sources")
 	var wg sync.WaitGroup
 	wgDone := make(chan bool)
-	errCh := make(chan error)
+	// PrepareSources reports at most one error per service
+	errCh := make(chan error, len(services))
 	var wgProg sync.WaitGroup
 
 	for _, service := range services {
@@ -39,19 +44,11 @@ func PrepareAndScan(
 		wgProg.Wait()
 	}()
 
-	select {
-	case <-wgDone:
-		metrics.Metric.Stop()
-		err := StartScan(ctx, scanID, proBarBuilder, services)
-		if err != nil {
-			return err
-		}
-		break
-	case err := <-errCh:
-		close(errCh)
+	if err := firstError(errCh, wgDone); err != nil {
 		return err
 	}
-	return nil
+	metrics.Metric.Stop()
+	return StartScan(ctx, scanID, proBarBuilder, services)
 }
 
 // StartScan will run concurrent scans by parser
@@ -61,7 +58,7 @@ func StartScan(ctx context.Context, scanID string,
 	metrics.Metric.Start("start_scan")
 	var wg sync.WaitGroup
 	wgDone := make(chan bool)
-	errCh := make(chan error)
+	errCh := make(chan error, scanErrorsPerService*len(services))
 	currentQuery := make(chan int64, 1)
 	var wgProg sync.WaitGroup
 
@@ -77,22 +74,34 @@ func StartScan(ctx context.Context, scanID string,
 
 	go func() {
 		defer func() {
-			close(currentQuery)
 			close(wgDone)
 			fmt.Println("\r")
 		}()
 		wg.Wait()
+		// Every service has returned: end the progress bar, which a failed service leaves short of its total.
+		close(currentQuery)
 		wgProg.Wait()
 	}()
 
+	return firstError(errCh, wgDone)
+}
+
+// firstError returns the first error a service reports, or nil when all of them have returned without one.
+// errCh has room for every error the services can send and is never closed, so a service that is still
+// running after the first error neither blocks nor panics when it reports its own.
+func firstError(errCh <-chan error, done <-chan bool) error {
 	select {
-	case <-wgDone:
-		break
 	case err := <-errCh:
-		close(errCh)
 		return err
+	case <-done:
 	}
-	return nil
+	// A buffered send does not wait for a receiver: done can be closed with an error still in errCh.
+	select {
+	case err := <-errCh:
+		return err
+	default:
+		return nil
+	}
 }
 
 // GetQueriesLength returns the Total of queries for all Services
