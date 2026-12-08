@@ -123,6 +123,9 @@ func MergeInputData(defaultInputData, customInputData string) (string, error) {
 		return "", errors.Wrapf(unmarshalError, "failed to merge query input data")
 	}
 
+	if dataJSON == nil { // JSON null leaves a nil map: taken as empty data
+		dataJSON = map[string]interface{}{}
+	}
 	for key, value := range customDataJSON {
 		dataJSON[key] = value
 	}
