@@ -11,7 +11,9 @@ import (
 	"github.com/Checkmarx/kics/v2/test"
 	"github.com/stretchr/testify/require"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"time"
 )
 
 func Test_ExecuteScan(t *testing.T) {
@@ -237,6 +239,55 @@ func Test_PerformScan(t *testing.T) {
 				return
 			}
 			require.Contains(t, stdout, tc.wantStdout)
+		})
+	}
+}
+
+func Test_InitScan(t *testing.T) {
+	const fixture = "./../../test/fixtures/test_scan_cloudfront_logging_disabled"
+	newClient := func(path, queries []string) *Client {
+		c, err := NewClient(&Parameters{
+			Path:                    path,
+			QueriesPath:             queries,
+			PreviewLines:            3,
+			CloudProvider:           []string{"aws"},
+			Platform:                []string{"CloudFormation"},
+			ChangedDefaultQueryPath: true,
+			MaxFileSizeFlag:         100,
+			QueryExecTimeout:        60,
+			Embedded:                true,
+		}, &progress.PbBuilder{Silent: true}, &consolePrinter.Printer{})
+		require.NoError(t, err)
+		return c
+	}
+	// The first scan of a process starts goroutines that live as long as the process (OpenCensus, os/signal).
+	_, err := newClient([]string{fixture + "/test/positive1.yaml"}, []string{fixture}).initScan(context.Background())
+	require.NoError(t, err)
+
+	tests := []struct {
+		name     string
+		path     []string
+		queries  []string
+		wantScan bool
+		wantErr  bool
+	}{
+		{name: "a scan starts", path: []string{fixture + "/test/positive1.yaml"}, queries: []string{fixture}, wantScan: true},
+		{name: "a scan fails to start", path: []string{fixture + "/test/positive1.yaml"}, queries: []string{fixture + "/missing"}, wantErr: true},
+		{name: "a scan has no files", queries: []string{fixture}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newClient(tt.path, tt.queries)
+			running := runtime.NumGoroutine()
+
+			scan, err := c.initScan(context.Background())
+
+			require.Equal(t, tt.wantErr, err != nil, "error: %v", err)
+			require.Equal(t, tt.wantScan, scan != nil)
+			for deadline := time.Now().Add(5 * time.Second); runtime.NumGoroutine() > running; {
+				require.True(t, time.Now().Before(deadline), "the scan left its progress bar running")
+				time.Sleep(time.Millisecond)
+			}
 		})
 	}
 }

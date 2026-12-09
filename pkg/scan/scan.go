@@ -45,6 +45,12 @@ type executeScanParameters struct {
 func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 	progressBar := c.ProBarBuilder.BuildCircle("Preparing Scan Assets: ")
 	go progressBar.Start()
+	// closed on every return: an open bar keeps two goroutines running, and a long-lived process gathers them
+	defer func() {
+		if err := progressBar.Close(); err != nil {
+			log.Debug().Msgf("Failed to close progress bar: %s", err.Error())
+		}
+	}()
 
 	extractedPaths, err := c.prepareAndAnalyzePaths(ctx)
 	if err != nil {
@@ -118,10 +124,6 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 	if err != nil {
 		log.Err(err)
 		return nil, err
-	}
-
-	if err := progressBar.Close(); err != nil {
-		log.Debug().Msgf("Failed to close progress bar: %s", err.Error())
 	}
 
 	return &executeScanParameters{
