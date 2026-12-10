@@ -1,9 +1,13 @@
 package detector
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/Checkmarx/kics/v2/pkg/model"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestGetLineBySearchLine(t *testing.T) { //nolint
@@ -263,5 +267,52 @@ func TestGetLineBySearchLine(t *testing.T) { //nolint
 				t.Errorf("GetLineBySearchLine() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// Walking the document must give what gjson gives on the document as JSON, for every path it walks.
+func TestLineInDocumentMatchesGjson(t *testing.T) {
+	line := func(n int) *model.LineObject { return &model.LineObject{Line: n} }
+	doc := map[string]interface{}{
+		"_kics_lines": map[string]*model.LineObject{"_kics_resource": line(1), "_kics_nil": nil},
+		"resource": model.Document{
+			"a.b": map[string]interface{}{"_kics_lines": map[string]model.LineObject{"_kics_c": {Line: 4}}},
+			"0":   map[string]interface{}{"_kics_line": 5},
+			"list": []interface{}{
+				map[string]interface{}{"_kics_line": float64(6)},
+				map[string]interface{}{"_kics_line": "7", "flag": true, "none": nil, "big": 1e300},
+			},
+			"arr": map[string]interface{}{"_kics_lines": map[string]*model.LineObject{
+				"_kics_x": {Line: 8, Arr: []map[string]*model.LineObject{{"_kics_y": line(9)}}},
+				"_kics_e": {Line: 10, Arr: []map[string]*model.LineObject{}},
+			}},
+			"a*b": map[string]interface{}{"_kics_line": 11},
+			"raw": json.RawMessage(`{"x": {"_kics_line": 12}, "list": [13]}`),
+			"str": map[string]string{"_kics_line": "14"},
+		},
+	}
+	content, err := json.Marshal(doc)
+	require.NoError(t, err)
+	walked := []string{
+		"_kics_lines._kics_resource._kics_line", "_kics_lines._kics_nil._kics_line", "_kics_lines._kics_nil",
+		`resource.a\.b._kics_lines._kics_c._kics_line`, "resource.a.b._kics_lines._kics_c._kics_line",
+		"resource.0._kics_line", "resource.list.0._kics_line", "resource.list.1._kics_line", "resource.list.01._kics_line",
+		"resource.list.+1._kics_line", "resource.list.2._kics_line", "resource.list.x._kics_line", "resource.list.1.flag",
+		"resource.list.1.none", "resource.list.1.big", "resource.list.1", "resource.list.0._kics_line.deeper",
+		"resource.arr._kics_lines._kics_x._kics_line", "resource.arr._kics_lines._kics_x._kics_arr.0._kics_y._kics_line",
+		"resource.arr._kics_lines._kics_e._kics_arr", "resource.arr._kics_lines._kics_e._kics_line", "missing._kics_line",
+		"resource.list.99999999999._kics_line", "resource.raw.x._kics_line", "resource.raw.list.0", "resource.raw.y",
+		"resource.str._kics_line", "resource.str._kics_line.deeper",
+	}
+	declined := []string{
+		`resource.a*b._kics_line`, "resource.a?b._kics_line", "resource.list.#", "resource.@this", "resource|0",
+		`resource.a\*b._kics_line`, "resource..0", "resource.0.", "resource.�", "!true", "[resource]", "{resource}",
+	}
+	for _, path := range append(walked, declined...) {
+		got, ok := lineInDocument(doc, path)
+		require.Equal(t, !slices.Contains(declined, path), ok, "path %q", path)
+		if ok {
+			require.Equal(t, gjson.GetBytes(content, path).Int(), got, "path %q", path)
+		}
 	}
 }
