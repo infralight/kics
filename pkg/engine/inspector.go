@@ -102,6 +102,8 @@ type QueryContext struct {
 	Query         *PreparedQuery
 	payload       *ast.Value
 	BaseScanPaths []string
+	// lineDetector is the inspector's detector with a cache for the files of one Inspect call
+	lineDetector *detector.DetectLine
 }
 
 var (
@@ -232,7 +234,7 @@ func (c *Inspector) createInspectionJobs(jobs chan<- InspectionJob, queries []mo
 // This function performs an inspection job and sends the result to the results channel
 func (c *Inspector) performInspection(ctx context.Context, scanID string, files model.FileMetadatas,
 	astPayload ast.Value, baseScanPaths []string, currentQuery chan<- int64,
-	jobs <-chan InspectionJob, results chan<- QueryResult, queries []model.QueryMetadata) {
+	jobs <-chan InspectionJob, results chan<- QueryResult, queries []model.QueryMetadata, lineDetector *detector.DetectLine) {
 	for job := range jobs {
 		currentQuery <- 1
 
@@ -256,6 +258,7 @@ func (c *Inspector) performInspection(ctx context.Context, scanID string, files 
 			Query:         query,
 			payload:       &astPayload,
 			BaseScanPaths: baseScanPaths,
+			lineDetector:  lineDetector,
 		}
 
 		vuls, err := c.doRun(queryContext)
@@ -306,6 +309,9 @@ func (c *Inspector) Inspect(
 
 	var wg sync.WaitGroup
 
+	// The queries of this call share it, and it goes when the call returns
+	lineDetector := c.detector.WithFileCache()
+
 	// Start a goroutine for each worker
 	for w := 0; w < c.numWorkers; w++ {
 		wg.Add(1)
@@ -313,7 +319,7 @@ func (c *Inspector) Inspect(
 		go func() {
 			// Decrement the counter when the goroutine completes
 			defer wg.Done()
-			c.performInspection(ctx, scanID, files, astPayload, baseScanPaths, currentQuery, jobs, results, queries)
+			c.performInspection(ctx, scanID, files, astPayload, baseScanPaths, currentQuery, jobs, results, queries, lineDetector)
 		}()
 	}
 	// Start a goroutine to create inspection jobs
@@ -521,7 +527,11 @@ func (c *Inspector) DecodeQueryResults(
 }
 
 func getVulnerabilitiesFromQuery(ctx *QueryContext, c *Inspector, queryResultItem interface{}) (*model.Vulnerability, bool) {
-	vulnerability, err := c.vb(ctx, c.tracker, queryResultItem, c.detector, c.useOldSeverities, c.kicsComputeNewSimID)
+	lineDetector := c.detector
+	if ctx.lineDetector != nil {
+		lineDetector = ctx.lineDetector
+	}
+	vulnerability, err := c.vb(ctx, c.tracker, queryResultItem, lineDetector, c.useOldSeverities, c.kicsComputeNewSimID)
 	if err != nil && err.Error() == ErrNoResult.Error() {
 		// Ignoring bad results
 		return nil, false

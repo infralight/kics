@@ -15,6 +15,7 @@ type DetectLine struct {
 	outputLines     int
 	logWithFields   *zerolog.Logger
 	defaultDetector kindDetectLine
+	files           *fileCache
 }
 
 // NewDetectLine creates a new DetectLine's reference
@@ -30,6 +31,19 @@ func NewDetectLine(outputLines int) *DetectLine {
 // SetupLogs will change the logger feild to be used in kindDetectLine DetectLine method
 func (d *DetectLine) SetupLogs(logger *zerolog.Logger) {
 	d.logWithFields = logger
+}
+
+// WithFileCache returns a copy of d that remembers, per file, which lines contain each string it
+// looked for, and shares that between the goroutines that use the copy. The copy keeps it for every
+// file it sees: make one per scan and drop it when the scan ends. A nil d gives nil.
+func (d *DetectLine) WithFileCache() *DetectLine {
+	if d == nil {
+		return nil
+	}
+	c := *d
+	c.files = &fileCache{files: make(map[string]*fileData)}
+	c.defaultDetector = defaultDetectLine{files: c.files}
+	return &c
 }
 
 // Add adds a new kindDetectLine to the caller and returns it

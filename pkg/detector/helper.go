@@ -3,6 +3,7 @@ package detector
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -262,17 +263,29 @@ func (d *DefaultDetectLineResponse) DetectCurrentLine(str1, str2 string, recurse
 	for i := d.CurrentLine; i < len(lines); i++ {
 		distances = checkLine(str1, str2, distances, lines[i], i)
 	}
+	d.selectLine(distances)
+	return d, lines
+}
 
+// detectCurrentLineIn is DetectCurrentLine over candidates only: the ascending indexes of the lines
+// that contain str1 after trimming, outside which checkLine finds nothing
+func (d *DefaultDetectLineResponse) detectCurrentLineIn(str1, str2 string, lines []string, candidates []int) {
+	distances := make(map[int]int)
+	for _, i := range candidates[sort.SearchInts(candidates, d.CurrentLine):] {
+		distances = checkLine(str1, str2, distances, lines[i], i)
+	}
+	d.selectLine(distances)
+}
+
+func (d *DefaultDetectLineResponse) selectLine(distances map[int]int) {
 	if len(distances) == 0 {
 		d.IsBreak = true
-		return d, lines
+		return
 	}
 
 	d.CurrentLine = SelectLineWithMinimumDistance(distances, d.CurrentLine)
 	d.IsBreak = false
 	d.FoundAtLeastOne = true
-
-	return d, lines
 }
 
 func checkLine(str1, str2 string, distances map[int]int, line string, i int) map[int]int {
