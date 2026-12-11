@@ -155,33 +155,67 @@ func lineInDocument(doc map[string]interface{}, path string) (line int64, ok boo
 		}
 		v, start = child, i+1
 	}
-	if n, isInt := v.(int); isInt {
-		return int64(n), true
+	switch t := v.(type) {
+	case int:
+		return int64(t), true
+	case nil, map[string]interface{}, model.Document, []interface{}, map[string]*model.LineObject,
+		map[string]model.LineObject, *model.LineObject, model.LineObject, []map[string]*model.LineObject:
+		return 0, true // gjson's Int of an object, an array or null
 	}
 	return gjsonInt(v, "")
 }
 
 // jsonChild returns the member key of v as gjson finds it in v's JSON; walked is false for a type it
-// leaves to gjson, such as a struct or a value with its own MarshalJSON
+// leaves to gjson, such as a struct or a value with its own MarshalJSON. The parsers keep line information
+// in LineObject maps, so those are walked too.
 func jsonChild(v interface{}, key string) (child interface{}, found, walked bool) {
 	switch t := v.(type) {
 	case map[string]interface{}:
 		child, found = t[key]
 	case model.Document:
 		child, found = t[key]
+	case map[string]*model.LineObject:
+		child, found = t[key]
+	case map[string]model.LineObject:
+		child, found = t[key]
+	case *model.LineObject:
+		if t != nil { // a nil one is null
+			child, found = lineObjectChild(*t, key)
+		}
+	case model.LineObject:
+		child, found = lineObjectChild(t, key)
 	case []interface{}:
-		if len(key) > 9 {
-			// gjson reads an index of any length, zero-padded ones included: leave it to gjson
-			return nil, false, false
-		}
-		if i, isIndex := jsonIndex(key, len(t)); isIndex {
-			child, found = t[i], true
-		}
+		return sliceChild(t, key)
+	case []map[string]*model.LineObject:
+		return sliceChild(t, key)
 	case nil, string, bool, int, float64:
 	default:
 		return nil, false, false
 	}
 	return child, found, true
+}
+
+// lineObjectChild is the member key of a LineObject's JSON, which leaves out an empty _kics_arr
+func lineObjectChild(o model.LineObject, key string) (interface{}, bool) {
+	switch {
+	case key == "_kics_line":
+		return o.Line, true
+	case key == "_kics_arr" && len(o.Arr) > 0:
+		return o.Arr, true
+	}
+	return nil, false
+}
+
+// sliceChild is the element key of s as gjson finds it in s's JSON
+func sliceChild[T any](s []T, key string) (child interface{}, found, walked bool) {
+	if len(key) > 9 {
+		// gjson reads an index of any length, zero-padded ones included: leave it to gjson
+		return nil, false, false
+	}
+	if i, isIndex := jsonIndex(key, len(s)); isIndex {
+		return s[i], true, true
+	}
+	return nil, false, true
 }
 
 // jsonIndex is gjson's array index of at most 9 characters: digits only
