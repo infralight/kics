@@ -41,7 +41,7 @@ func (d *DetectLine) WithFileCache() *DetectLine {
 		return nil
 	}
 	c := *d
-	c.files = &fileCache{files: make(map[string]*fileData)}
+	c.files = &fileCache{files: make(map[*[]string]*fileData)}
 	c.defaultDetector = defaultDetectLine{files: c.files}
 	return &c
 }

@@ -37,7 +37,9 @@ func withLines(f *model.FileMetadata) *model.FileMetadata {
 
 // Every key must land on the line the detector finds without the cache, from goroutines sharing it.
 func TestWithFileCacheFindsTheSameLines(t *testing.T) {
-	files := []*model.FileMetadata{withLines(planFile("a", 30)), withLines(planFile("b", 7))}
+	// The last two have the same ID, the second one shorter: files are told apart by their lines
+	files := []*model.FileMetadata{withLines(planFile("a", 30)), withLines(planFile("b", 7)),
+		withLines(planFile("", 30)), withLines(planFile("", 2))}
 	keys := []string{
 		"aws_security_group[r4].ingress",             // both substrings shared by many findings
 		"aws_security_group[r4].ingress.cidr_blocks", // a third part, after the second
