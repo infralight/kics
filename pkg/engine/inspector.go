@@ -173,6 +173,7 @@ func NewInspector(
 
 	lineDetector := detector.NewDetectLine(tracker.GetOutputLines()).
 		Add(helm.DetectKindLine{}, model.KindHELM).
+		// The Docker detector rewrites the file's lines, so DefaultVulnerabilityBuilder runs it before the search line
 		Add(docker.DetectKindLine{}, model.KindDOCKER).
 		Add(docker.DetectKindLine{}, model.KindBUILDAH)
 
