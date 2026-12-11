@@ -50,6 +50,7 @@ func TestQueries(t *testing.T) {
 
 	queries := loadQueries(t)
 	for _, entry := range queries {
+		entry.lineCache = true // as kics scan runs it, so every expected line also checks the cache
 		testPositiveAndNegativeQueries(t, entry)
 	}
 }
@@ -230,7 +231,7 @@ func testQuery(tb testing.TB, entry queryEntry, filesPath []string, expectedVuln
 
 	require.Nil(tb, err)
 	require.NotNil(tb, inspector)
-	inspector.LineCache = true // as kics scan runs it, so every expected line also checks the cache
+	inspector.LineCache = entry.lineCache
 
 	wg := &sync.WaitGroup{}
 	currentQuery := make(chan int64)

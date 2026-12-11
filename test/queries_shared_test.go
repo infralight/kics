@@ -41,7 +41,7 @@ func TestQueriesFromSharedCompiler(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(engine.DropShared) // the other tests of this package compile per query
 
-	for _, entry := range entries {
+	for _, entry := range entries { // without the line cache, as library callers run until they turn it on
 		testPositiveAndNegativeQueries(t, entry)
 	}
 	require.Equal(t, engine.Stats{StockPrepared: len(queries)}, engine.CacheStats(),

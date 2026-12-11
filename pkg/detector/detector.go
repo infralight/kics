@@ -1,6 +1,8 @@
 package detector
 
 import (
+	"maps"
+
 	"github.com/Checkmarx/kics/v2/pkg/model"
 	"github.com/rs/zerolog"
 )
@@ -41,6 +43,7 @@ func (d *DetectLine) WithFileCache() *DetectLine {
 		return nil
 	}
 	c := *d
+	c.detectors = maps.Clone(d.detectors) // Add on either one must not change the other
 	c.files = &fileCache{files: make(map[*[]string]*fileData)}
 	c.defaultDetector = defaultDetectLine{files: c.files}
 	return &c
