@@ -50,6 +50,9 @@ type Parameters struct {
 	UseOldSeverities            bool
 	MaxResolverDepth            int
 	KicsComputeNewSimID         bool
+	// LineCache turns on the inspector's LineCache: line detection remembers, per file of the scan, which
+	// lines contain each string it looked for. kics scan always sets it.
+	LineCache bool
 	// Embedded is set by a program that runs the scan inside its own process. The scan then writes nothing to
 	// stdout, draws no progress bars and never exits the process: the report files, the returned error and
 	// the log are its whole output. The log goes to zerolog's global logger, which the program owns.

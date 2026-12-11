@@ -145,6 +145,7 @@ func getScanParameters(changedDefaultQueryPath, changedDefaultLibrariesPath bool
 		UseOldSeverities:            flags.GetBoolFlag(flags.UseOldSeveritiesFlag),
 		MaxResolverDepth:            flags.GetIntFlag(flags.MaxResolverDepth),
 		KicsComputeNewSimID:         flags.GetBoolFlag(flags.KicsComputeNewSimIDFlag),
+		LineCache:                   true,
 	}
 
 	return &scanParams

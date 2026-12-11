@@ -91,6 +91,10 @@ type Inspector struct {
 	// Quiet keeps the inspector from writing to stdout the blank line that takes an error log off the
 	// progress bar's line.
 	Quiet bool
+	// LineCache makes each Inspect call remember, per file, which lines contain each string line
+	// detection looked for, instead of scanning every line again for every result. The cache goes when
+	// the call returns and changes no result. Off unless set.
+	LineCache bool
 }
 
 // QueryContext contains the context where the query is executed, which scan it belongs, basic information of query,
@@ -102,6 +106,9 @@ type QueryContext struct {
 	Query         *PreparedQuery
 	payload       *ast.Value
 	BaseScanPaths []string
+	// lineDetector is the inspector's detector with a cache for the files of one Inspect call, when the
+	// inspector's LineCache is on
+	lineDetector *detector.DetectLine
 }
 
 var (
@@ -232,7 +239,7 @@ func (c *Inspector) createInspectionJobs(jobs chan<- InspectionJob, queries []mo
 // This function performs an inspection job and sends the result to the results channel
 func (c *Inspector) performInspection(ctx context.Context, scanID string, files model.FileMetadatas,
 	astPayload ast.Value, baseScanPaths []string, currentQuery chan<- int64,
-	jobs <-chan InspectionJob, results chan<- QueryResult, queries []model.QueryMetadata) {
+	jobs <-chan InspectionJob, results chan<- QueryResult, queries []model.QueryMetadata, lineDetector *detector.DetectLine) {
 	for job := range jobs {
 		currentQuery <- 1
 
@@ -256,6 +263,7 @@ func (c *Inspector) performInspection(ctx context.Context, scanID string, files 
 			Query:         query,
 			payload:       &astPayload,
 			BaseScanPaths: baseScanPaths,
+			lineDetector:  lineDetector,
 		}
 
 		vuls, err := c.doRun(queryContext)
@@ -306,6 +314,12 @@ func (c *Inspector) Inspect(
 
 	var wg sync.WaitGroup
 
+	// The queries of this call share it, and it goes when the call returns
+	var lineDetector *detector.DetectLine
+	if c.LineCache {
+		lineDetector = c.detector.WithFileCache()
+	}
+
 	// Start a goroutine for each worker
 	for w := 0; w < c.numWorkers; w++ {
 		wg.Add(1)
@@ -313,7 +327,7 @@ func (c *Inspector) Inspect(
 		go func() {
 			// Decrement the counter when the goroutine completes
 			defer wg.Done()
-			c.performInspection(ctx, scanID, files, astPayload, baseScanPaths, currentQuery, jobs, results, queries)
+			c.performInspection(ctx, scanID, files, astPayload, baseScanPaths, currentQuery, jobs, results, queries, lineDetector)
 		}()
 	}
 	// Start a goroutine to create inspection jobs
@@ -521,7 +535,11 @@ func (c *Inspector) DecodeQueryResults(
 }
 
 func getVulnerabilitiesFromQuery(ctx *QueryContext, c *Inspector, queryResultItem interface{}) (*model.Vulnerability, bool) {
-	vulnerability, err := c.vb(ctx, c.tracker, queryResultItem, c.detector, c.useOldSeverities, c.kicsComputeNewSimID)
+	lineDetector := c.detector
+	if ctx.lineDetector != nil {
+		lineDetector = ctx.lineDetector
+	}
+	vulnerability, err := c.vb(ctx, c.tracker, queryResultItem, lineDetector, c.useOldSeverities, c.kicsComputeNewSimID)
 	if err != nil && err.Error() == ErrNoResult.Error() {
 		// Ignoring bad results
 		return nil, false

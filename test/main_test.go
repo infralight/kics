@@ -94,9 +94,10 @@ func TestMain(m *testing.M) {
 }
 
 type queryEntry struct {
-	dir      string
-	kind     []model.FileKind
-	platform string
+	dir       string
+	kind      []model.FileKind
+	platform  string
+	lineCache bool
 }
 
 func (q queryEntry) getSampleFiles(tb testing.TB, filePattern string) []string {

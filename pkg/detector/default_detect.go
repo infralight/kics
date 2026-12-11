@@ -13,6 +13,7 @@ const (
 )
 
 type defaultDetectLine struct {
+	files *fileCache
 }
 
 // DetectLine searches vulnerability line if kindDetectLine is not in detectors
@@ -34,6 +35,10 @@ func (d defaultDetectLine) DetectLine(file *model.FileMetadata, searchKey string
 	}
 
 	lines := *file.LinesOriginalData
+	var cached *fileData
+	if d.files != nil {
+		cached = d.files.get(file)
+	}
 	splitSanitized := strings.Split(sanitizedSubstring, ".")
 	for index, split := range splitSanitized {
 		if strings.Contains(split, "$ref") {
@@ -53,7 +58,15 @@ func (d defaultDetectLine) DetectLine(file *model.FileMetadata, searchKey string
 			substr1 = strings.ReplaceAll(substr1, "variables", "variable")
 		}
 
-		detector, lines = detector.DetectCurrentLine(substr1, substr2, 0, lines)
+		if cached == nil {
+			detector, lines = detector.DetectCurrentLine(substr1, substr2, 0, lines)
+		} else {
+			var candidates []int
+			if substr1 != "" {
+				candidates = cached.linesWith(substr1, lines)
+			}
+			detector.detectCurrentLineIn(substr1, substr2, lines, candidates)
+		}
 
 		if detector.IsBreak {
 			break
