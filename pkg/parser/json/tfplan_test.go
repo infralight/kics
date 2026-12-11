@@ -1,6 +1,7 @@
 package json
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Checkmarx/kics/v2/pkg/model"
@@ -130,6 +131,8 @@ func TestJson_parseTFPlan(t *testing.T) {
 						bucket(`aws_s3_bucket.e["EU"]`, "e", "eu"),
 						bucket(`aws_s3_bucket.e["a-b"]`, "e", "dash"),
 						bucket(`aws_s3_bucket.e["a_b"]`, "e", "underscore"),
+						bucket("aws_s3_bucket.aws_s3_bucket_e_a_b_3", "aws_s3_bucket_e_a_b_3", "named3"),
+						bucket(`aws_s3_bucket.e["a.b"]`, "e", "dot"),
 						bucket(`aws_s3_bucket.e["z"]`, "e", "z"),
 					},
 				}),
@@ -143,6 +146,8 @@ func TestJson_parseTFPlan(t *testing.T) {
 						"aws_s3_bucket_e_eu":    map[string]interface{}{"acl": "eu"},
 						"aws_s3_bucket_e_a_b":   map[string]interface{}{"acl": "dash"},
 						"aws_s3_bucket_e_a_b_2": map[string]interface{}{"acl": "underscore"},
+						"aws_s3_bucket_e_a_b_3": map[string]interface{}{"acl": "named3"},
+						"aws_s3_bucket_e_a_b_4": map[string]interface{}{"acl": "dot"},
 						"e":                     map[string]interface{}{"acl": "z"},
 					},
 				},
@@ -193,5 +198,19 @@ func bucket(address, name, acl string) map[string]interface{} {
 		"name":          name,
 		"provider_name": "registry.terraform.io/hashicorp/aws",
 		"values":        map[string]interface{}{"acl": acl},
+	}
+}
+
+// Many addresses that collide in snake case: each gets the next free number without rechecking the earlier ones.
+func BenchmarkParseTFPlanAliasCollisions(b *testing.B) {
+	resources := []map[string]interface{}{bucket("aws_s3_bucket.e", "e", "kept")}
+	for i := 1; i <= 5000; i++ {
+		resources = append(resources, bucket(`aws_s3_bucket.e["a`+strings.Repeat("-", i)+`"]`, "e", "x"))
+	}
+	doc := planDoc(map[string]interface{}{"resources": resources})
+	for b.Loop() {
+		if _, err := parseTFPlan(doc); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

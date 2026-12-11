@@ -68,9 +68,10 @@ func readPlan(plan *hcl_plan.Plan) model.Document {
 		}
 		kp.Resource[resource.Type][resource.Name] = resource.AttributeValues
 	}
+	next := make(map[string]int)
 	for _, resource := range renamed {
 		named := kp.Resource[resource.Type]
-		named[freeAlias(named, resource.Address)] = resource.AttributeValues
+		named[freeAlias(named, next, resource)] = resource.AttributeValues
 	}
 
 	doc := model.Document{}
@@ -87,15 +88,21 @@ func readPlan(plan *hcl_plan.Plan) model.Document {
 	return doc
 }
 
-// freeAlias returns the address in snake case, with a number appended if a resource of the type already has that key
-func freeAlias(named KicsPlanResource, address string) string {
-	alias := strings.Trim(nonAlphanumeric.ReplaceAllString(strings.ToLower(address), "_"), "_")
-	key := alias
-	for i := 2; ; i++ {
+// freeAlias returns the address in snake case, with a number appended if a resource of the type already has that key.
+// next holds, per type and alias, the first number not yet tried: keys are only added, so the numbers below it are
+// still taken, and many addresses with one alias take linear time.
+func freeAlias(named KicsPlanResource, next map[string]int, resource *hcl_plan.StateResource) string {
+	alias := strings.Trim(nonAlphanumeric.ReplaceAllString(strings.ToLower(resource.Address), "_"), "_")
+	if _, taken := named[alias]; !taken {
+		return alias
+	}
+	counter := resource.Type + "." + alias
+	for i := max(next[counter], 2); ; i++ {
+		key := fmt.Sprintf("%s_%d", alias, i)
 		if _, taken := named[key]; !taken {
+			next[counter] = i + 1
 			return key
 		}
-		key = fmt.Sprintf("%s_%d", alias, i)
 	}
 }
 
