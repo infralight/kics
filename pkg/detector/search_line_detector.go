@@ -170,6 +170,10 @@ func jsonChild(v interface{}, key string) (child interface{}, found, walked bool
 	case model.Document:
 		child, found = t[key]
 	case []interface{}:
+		if len(key) > 9 {
+			// gjson reads an index of any length, zero-padded ones included: leave it to gjson
+			return nil, false, false
+		}
 		if i, isIndex := jsonIndex(key, len(t)); isIndex {
 			child, found = t[i], true
 		}
@@ -180,9 +184,9 @@ func jsonChild(v interface{}, key string) (child interface{}, found, walked bool
 	return child, found, true
 }
 
-// jsonIndex is gjson's array index: digits only
+// jsonIndex is gjson's array index of at most 9 characters: digits only
 func jsonIndex(key string, length int) (int, bool) {
-	if len(key) > 9 || strings.Trim(key, "0123456789") != "" {
+	if strings.Trim(key, "0123456789") != "" {
 		return 0, false
 	}
 	i, _ := strconv.Atoi(key)

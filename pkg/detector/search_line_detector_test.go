@@ -301,7 +301,7 @@ func TestLineInDocumentMatchesGjson(t *testing.T) {
 		"resource.list.1.none", "resource.list.1.big", "resource.list.1", "resource.list.0._kics_line.deeper",
 		"resource.arr._kics_lines._kics_x._kics_line", "resource.arr._kics_lines._kics_x._kics_arr.0._kics_y._kics_line",
 		"resource.arr._kics_lines._kics_e._kics_arr", "resource.arr._kics_lines._kics_e._kics_line", "missing._kics_line",
-		"resource.list.99999999999._kics_line", "resource.raw.x._kics_line", "resource.raw.list.0", "resource.raw.y",
+		"resource.list.99999999999._kics_line", "resource.list.0000000001._kics_line", "resource.raw.x._kics_line", "resource.raw.list.0", "resource.raw.y",
 		"resource.str._kics_line", "resource.str._kics_line.deeper",
 	}
 	declined := []string{
