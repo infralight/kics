@@ -34,6 +34,7 @@ func BenchmarkQueries(b *testing.B) {
 
 	queries := loadQueries(b)
 	for _, entry := range queries {
+		entry.lineCache = true // as kics scan runs it
 		b.ResetTimer()
 		for n := 0; n < b.N; n++ {
 			benchmarkPositiveAndNegativeQueries(b, entry)
