@@ -72,6 +72,9 @@ func TestConcurrentEmbeddedScans(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	if t.Failed() {
+		return // a scan failed and left no report to compare
+	}
 
 	lines := func(r map[string]interface{}) map[string]float64 {
 		found := map[string]float64{}
