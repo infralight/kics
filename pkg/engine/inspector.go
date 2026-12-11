@@ -91,6 +91,10 @@ type Inspector struct {
 	// Quiet keeps the inspector from writing to stdout the blank line that takes an error log off the
 	// progress bar's line.
 	Quiet bool
+	// LineCache makes each Inspect call remember, per file, which lines contain each string line
+	// detection looked for, instead of scanning every line again for every result. The cache goes when
+	// the call returns and changes no result. Off unless set.
+	LineCache bool
 }
 
 // QueryContext contains the context where the query is executed, which scan it belongs, basic information of query,
@@ -102,7 +106,8 @@ type QueryContext struct {
 	Query         *PreparedQuery
 	payload       *ast.Value
 	BaseScanPaths []string
-	// lineDetector is the inspector's detector with a cache for the files of one Inspect call
+	// lineDetector is the inspector's detector with a cache for the files of one Inspect call, when the
+	// inspector's LineCache is on
 	lineDetector *detector.DetectLine
 }
 
@@ -310,7 +315,10 @@ func (c *Inspector) Inspect(
 	var wg sync.WaitGroup
 
 	// The queries of this call share it, and it goes when the call returns
-	lineDetector := c.detector.WithFileCache()
+	var lineDetector *detector.DetectLine
+	if c.LineCache {
+		lineDetector = c.detector.WithFileCache()
+	}
 
 	// Start a goroutine for each worker
 	for w := 0; w < c.numWorkers; w++ {

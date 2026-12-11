@@ -230,6 +230,7 @@ func testQuery(tb testing.TB, entry queryEntry, filesPath []string, expectedVuln
 
 	require.Nil(tb, err)
 	require.NotNil(tb, inspector)
+	inspector.LineCache = true // as kics scan runs it, so every expected line also checks the cache
 
 	wg := &sync.WaitGroup{}
 	currentQuery := make(chan int64)

@@ -47,8 +47,9 @@ func TestConcurrentEmbeddedScans(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			params := Parameters{
-				Embedded: true,
-				Path:     []string{plan},
+				Embedded:  true,
+				LineCache: true,
+				Path:      []string{plan},
 				QueriesPath: []string{queries + "s3_bucket_acl_allows_read_or_write_to_all_users",
 					queries + "db_instance_storage_not_encrypted", queries + "rds_db_instance_publicly_accessible"},
 				Platform:                []string{"terraform"},

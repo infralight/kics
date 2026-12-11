@@ -84,6 +84,7 @@ func (c *Client) initScan(ctx context.Context) (*executeScanParameters, error) {
 		return nil, err
 	}
 	inspector.Quiet = c.ScanParams.Embedded
+	inspector.LineCache = c.ScanParams.LineCache
 
 	secretsRegexRulesContent, err := getSecretsRegexRules(c.ScanParams.SecretsRegexesPath)
 	if err != nil {
